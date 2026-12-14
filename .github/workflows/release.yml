@@ -1,0 +1,226 @@
+name: Build and release Forby
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/release.yml'
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: forby-release
+  cancel-in-progress: false
+
+env:
+  CARGO_INCREMENTAL: '0'
+  RUST_VERSION: '1.100.1'
+  XRAY_VERSION: 'v26.11.9'
+
+jobs:
+  build:
+    name: ${{ matrix.platform }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            platform: windows-x64
+            target: x86_64-pc-windows-msvc
+          - os: ubuntu-24.04
+            platform: linux-x64
+            target: x86_64-unknown-linux-gnu
+            xray: Xray-linux-64.zip
+            sha256: b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82
+          - os: macos-15
+            platform: macos-arm64
+            target: aarch64-apple-darwin
+            xray: Xray-macos-arm64-v8a.zip
+            sha256: 233f0c66681cd0726f81a6b2b6ed6a5710869e312047b522e46ed53035bebd26
+          - os: macos-15-intel
+            platform: macos-x64
+            target: x86_64-apple-darwin
+            xray: Xray-macos-64.zip
+            sha256: 488963e676e06f5e48547f9dd38116aaca8de4234959b4272ae8f284e658dfd0
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        shell: bash
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup override set "$RUST_VERSION"
+          rustup target add '${{ matrix.target }}'
+          rustc --version
+          cargo --version
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config clang libclang-dev \
+            libfontconfig1-dev libfreetype6-dev libasound2-dev libudev-dev \
+            libx11-dev libx11-xcb-dev libxcb1-dev libxcb-shape0-dev \
+            libxcb-xfixes0-dev libxcb-render0-dev libxcb-randr0-dev \
+            libxcb-xkb-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev libvulkan-dev libegl1-mesa-dev libgl1-mesa-dev \
+            libssl-dev libdbus-1-dev libgtk-3-dev xvfb
+
+      - name: Prepare Windows toolchain
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Install NSIS
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install nsis -y --no-progress
+          if ($LASTEXITCODE -ne 0) { throw 'NSIS installation failed' }
+
+      - name: Build Windows installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $nsis = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'NSIS/makensis.exe'
+          if (-not (Test-Path $nsis)) { $nsis = (Get-Command makensis.exe -ErrorAction Stop).Source }
+          & ./packaging/windows.ps1 -MakeNsis $nsis
+          if ($LASTEXITCODE -ne 0) { throw 'Windows packaging failed' }
+
+      - name: Build Linux and macOS binaries
+        if: runner.os != 'Windows'
+        shell: bash
+        run: cargo build --locked --release --target '${{ matrix.target }}' --bin forby
+
+      - name: Package Linux and macOS
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          TARGET: ${{ matrix.target }}
+          XRAY_ARCHIVE: ${{ matrix.xray }}
+          XRAY_SHA256: ${{ matrix.sha256 }}
+        run: |
+          set -euo pipefail
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["package"]["version"])')
+          name="Forby-$version-$PLATFORM"
+          mkdir -p dist .build/xray
+          curl --fail --show-error --silent --location --retry 3 \
+            "https://github.com/XTLS/Xray-core/releases/download/$XRAY_VERSION/$XRAY_ARCHIVE" \
+            -o .build/xray.zip
+          echo "$XRAY_SHA256  .build/xray.zip" | shasum -a 256 -c -
+          unzip -q .build/xray.zip -d .build/xray
+          chmod +x .build/xray/xray
+          .build/xray/xray version
+          test -s .build/xray/geoip.dat
+          test -s .build/xray/geosite.dat
+          test -s .build/xray/LICENSE
+
+          if [[ "$RUNNER_OS" == "macOS" ]]; then
+            app=".build/Forby.app"
+            mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/xray"
+            cp "target/$TARGET/release/forby" "$app/Contents/MacOS/forby"
+            bundle="$app/Contents/Resources"
+            python3 - "$version" "$app/Contents/Info.plist" <<'PY'
+          import plistlib, sys
+          with open(sys.argv[2], 'wb') as f:
+              plistlib.dump({
+                  'CFBundleName': 'Forby',
+                  'CFBundleDisplayName': 'Forby',
+                  'CFBundleIdentifier': 'org.forby.client',
+                  'CFBundleExecutable': 'forby',
+                  'CFBundlePackageType': 'APPL',
+                  'CFBundleVersion': sys.argv[1],
+                  'CFBundleShortVersionString': sys.argv[1],
+                  'NSHighResolutionCapable': True,
+              }, f)
+          PY
+          else
+            bundle=".build/$name"
+            mkdir -p "$bundle/xray"
+            cp "target/$TARGET/release/forby" "$bundle/forby"
+          fi
+          cp .build/xray/{xray,geoip.dat,geosite.dat,LICENSE} "$bundle/xray/"
+          chmod +x "$bundle/xray/xray"
+          printf 'Forby includes Xray-core %s.\nSource: https://github.com/XTLS/Xray-core/tree/%s\n\nLucide icons:\n' \
+            "$XRAY_VERSION" "$XRAY_VERSION" > "$bundle/NOTICES.txt"
+          cat assets/lucide/LICENSE >> "$bundle/NOTICES.txt"
+          printf '\nTwemoji graphics (CC BY 4.0): https://github.com/jdecked/twemoji/tree/v16.0.1\n' >> "$bundle/NOTICES.txt"
+          cat assets/twemoji/LICENSE-GRAPHICS >> "$bundle/NOTICES.txt"
+          export NOTICES_PATH="$PWD/$bundle/NOTICES.txt"
+          cargo metadata --locked --format-version 1 --filter-platform "$TARGET" > .build/metadata.json
+          pwsh -NoProfile -Command '$metadata = Get-Content .build/metadata.json -Raw | ConvertFrom-Json; & ./packaging/cargo-notices.ps1 -Packages $metadata.packages -Path $env:NOTICES_PATH'
+
+          if [[ "$RUNNER_OS" == "macOS" ]]; then
+            codesign --force --sign - "$app/Contents/Resources/xray/xray"
+            codesign --force --sign - "$app"
+            codesign --verify --deep --strict "$app"
+            hdiutil create -volname Forby -srcfolder "$app" -ov -format UDZO "dist/$name.dmg"
+          else
+            tar -C .build -czf "dist/$name.tar.gz" "$name"
+          fi
+
+      - name: Upload packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.platform }}
+          path: |
+            dist/*-setup.exe
+            dist/*.tar.gz
+            dist/*.dmg
+          if-no-files-found: error
+
+  publish:
+    name: Publish desktop prerelease
+    needs: build
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          path: release
+          merge-multiple: true
+      - name: Verify packages and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["package"]["version"])')
+          tag="v$version"
+          if [[ "$GITHUB_REF" == refs/tags/* && "$GITHUB_REF_NAME" != "$tag" ]]; then
+            echo "Tag does not match Cargo.toml version" >&2
+            exit 1
+          fi
+          cd release
+          for package in \
+            "Forby-$version-windows-x64-setup.exe" \
+            "Forby-$version-linux-x64.tar.gz" \
+            "Forby-$version-macos-arm64.dmg" \
+            "Forby-$version-macos-x64.dmg"; do
+            test -s "$package"
+          done
+          sha256sum ./*.exe ./*.tar.gz ./*.dmg > SHA256SUMS.txt
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $tag already exists; refusing to overwrite its files" >&2
+            exit 1
+          fi
+          gh release create "$tag" ./*.exe ./*.tar.gz ./*.dmg SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Forby $version" --prerelease \
+            --notes "Experimental desktop builds for Windows x64, Linux x64 (Ubuntu 24.04), and macOS Apple Silicon / Intel. Xray Core is bundled. Linux requires a compatible graphical environment and polkit for TUN; the system proxy targets GNOME. macOS packages are ad-hoc signed, not Apple-notarized. Compilation does not establish that VPN routing and privilege handling work on every device. Verify SHA256SUMS.txt before installing."
