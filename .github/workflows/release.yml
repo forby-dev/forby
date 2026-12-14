@@ -111,8 +111,12 @@ jobs:
           test -s "$win"
           test -s "$linux"
           sha256sum "$win" "$linux" > SHA256SUMS.txt
+          # The artifacts were built from identical application sources. Target
+          # the current default branch, not the historical workflow commit:
+          # GitHub requires extra workflow permissions for the latter.
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
           gh release create v0.1.81 "$win" "$linux" SHA256SUMS.txt \
-            --repo "$GITHUB_REPOSITORY" --target "$old" \
+            --repo "$GITHUB_REPOSITORY" --target main \
             --title "Forby 0.1.81" --prerelease \
             --notes "Experimental Windows x64 and Linux x64 builds. macOS packages are pending. Xray Core is bundled. Linux targets Ubuntu 24.04 and compatible systems; the system proxy targets GNOME. Verify SHA256SUMS.txt before installing. VPN functionality has not been validated on every platform."
           echo "reused=true" >> "$GITHUB_OUTPUT"
@@ -560,8 +564,15 @@ jobs:
               fi
             done
           else
+            target_args=()
+            if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+              target_args+=(--verify-tag)
+            else
+              test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$source_sha"
+              target_args+=(--target main)
+            fi
             gh release create "$tag" "${packages[@]}" --repo "$GITHUB_REPOSITORY" \
-              --target "$source_sha" --title "Forby $version" --prerelease \
+              "${target_args[@]}" --title "Forby $version" --prerelease \
               --notes "Experimental desktop builds. See Assets for available platforms. Xray Core is bundled. Linux targets Ubuntu 24.04; system proxy targets GNOME. macOS packages are ad-hoc signed, not Apple-notarized. VPN functionality has not been validated on every platform."
           fi
           mkdir -p checksums
@@ -655,8 +666,15 @@ jobs:
               fi
             done
           else
+            target_args=()
+            if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+              target_args+=(--verify-tag)
+            else
+              test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$source_sha"
+              target_args+=(--target main)
+            fi
             gh release create "$tag" "${packages[@]}" --repo "$GITHUB_REPOSITORY" \
-              --target "$source_sha" --title "Forby $version" --prerelease \
+              "${target_args[@]}" --title "Forby $version" --prerelease \
               --notes "Experimental desktop builds. See Assets for available platforms. Xray Core is bundled. Linux targets Ubuntu 24.04; system proxy targets GNOME. macOS packages are ad-hoc signed, not Apple-notarized. VPN functionality has not been validated on every platform."
           fi
           mkdir -p checksums
