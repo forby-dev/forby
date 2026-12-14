@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Forby — Xray VPN &amp; proxy client for Windows and Linux</title>
+<meta name="description" content="Download Forby, a native Xray Core VPN and proxy client built with Rust and GPUI. VLESS, TUN mode and XRAY_JSON subscriptions. Windows and Linux builds available.">
+<meta name="theme-color" content="#101412">
+<meta name="robots" content="index, follow">
+<link rel="canonical" href="https://forby-dev.github.io/forby/">
+<link rel="alternate" hreflang="en" href="https://forby-dev.github.io/forby/">
+<link rel="alternate" hreflang="ru" href="https://forby-dev.github.io/forby/ru/">
+<link rel="alternate" hreflang="x-default" href="https://forby-dev.github.io/forby/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Forby">
+<meta property="og:title" content="Forby — Xray VPN &amp; proxy client for Windows and Linux">
+<meta property="og:description" content="Download Forby, a native Xray Core VPN and proxy client built with Rust and GPUI. VLESS, TUN mode and XRAY_JSON subscriptions. Windows and Linux builds available.">
+<meta property="og:url" content="https://forby-dev.github.io/forby/">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication","name":"Forby","description":"Download Forby, a native Xray Core VPN and proxy client built with Rust and GPUI. VLESS, TUN mode and XRAY_JSON subscriptions. Windows and Linux builds available.","url":"https://forby-dev.github.io/forby/","inLanguage":"en","applicationCategory":"UtilitiesApplication","operatingSystem":"Windows, Linux","softwareVersion":"0.1.81","downloadUrl":"https://github.com/forby-dev/forby/releases/tag/v0.1.81"}</script>
+</head>
+<body>
+<header class="wrap header">
+<a class="brand" href=""><span class="mark" aria-hidden="true">F</span>forby<span class="dot">.</span></a>
+<nav aria-label="Navigation"><a href="#features">Features</a><a href="#download">Download</a><a href="#faq">FAQ</a></nav>
+<div class="languages" aria-label="Language"><a href="" lang="en" hreflang="en" aria-current="page">EN</a><a href="ru/" lang="ru" hreflang="ru">RU</a></div>
+</header>
+<main id="main">
+<section class="hero wrap">
+<div class="hero-text"><p class="eyebrow"><span class="pulse"></span>NATIVE NETWORK CLIENT · PRE-RELEASE</p><h1>Your connection.<br><span>Your control.</span></h1><p class="intro">Forby is a native VPN and proxy client powered by Xray Core. Manage your own server or compatible subscription with a desktop app built in Rust and GPUI.</p><div class="actions"><a class="button primary" href="#download">Download Forby <span aria-hidden="true">↓</span></a><a class="button secondary" href="https://github.com/forby-dev/forby">View on GitHub <span aria-hidden="true">↗</span></a></div><p class="release-label">Available release · v0.1.81</p></div>
+<div class="visual" aria-hidden="true"><div class="orb one"></div><div class="orb two"></div><div class="orb three"></div><div class="core">F<span>.</span></div><span class="orbit-label top">XRAY CORE</span><span class="orbit-label bottom">RUST / GPUI</span><span class="orbit-label side">TUN</span></div>
+</section>
+<div class="stack wrap"><span>Rust + GPUI</span><span>Xray Core</span><span>TUN + proxy</span></div>
+<section class="section wrap" id="features"><p class="eyebrow">01 / FEATURES</p><h2>Designed for your connection.</h2><p class="muted">A dedicated desktop client, without a browser-based interface.</p><div class="features"><article><span class="number">01</span><h3>Native desktop app</h3><p>Rust and GPUI, with system, dark and light themes.</p></article><article><span class="number">02</span><h3>Xray networking</h3><p>Xray JSON profiles with VLESS, VMess, Trojan, Shadowsocks and other supported outbounds.</p></article><article><span class="number">03</span><h3>Flexible connection modes</h3><p>System proxy, TUN, or combined TUN + proxy, depending on platform.</p></article><article><span class="number">04</span><h3>Subscription management</h3><p>HTTPS XRAY_JSON subscriptions, including Remnawave-compatible device headers.</p></article><article><span class="number">05</span><h3>Connection insights</h3><p>Latency checks, traffic statistics and an activity journal.</p></article><article><span class="number">06</span><h3>Ready-to-use packages</h3><p>Xray Core and geodata are included in desktop release packages.</p></article></div></section>
+<section class="section wrap" id="download"><p class="eyebrow">02 / DOWNLOAD</p><h2>Download Forby</h2><p class="muted">Choose a package for your operating system. Current builds are experimental pre-releases.</p><div class="downloads">
+<article><span class="platform">WIN</span><h3>Windows</h3><p>x64 · NSIS installer</p><a class="button primary" href="https://github.com/forby-dev/forby/releases/download/v0.1.81/Forby-0.1.81-windows-x64-setup.exe">Download .exe ↓</a></article>
+<article><span class="platform">LIN</span><h3>Linux</h3><p>x64 · Ubuntu 24.04 build</p><a class="button primary" href="https://github.com/forby-dev/forby/releases/download/v0.1.81/Forby-0.1.81-linux-x64.tar.gz">Download .tar.gz ↓</a></article>
+<article><span class="platform">MAC</span><h3>macOS</h3><p>Apple Silicon & Intel</p><a class="button secondary" href="https://github.com/forby-dev/forby/releases">In development ↗</a></article></div>
+<p class="muted small">Android is also in development.</p><div class="release-links"><a href="https://github.com/forby-dev/forby/releases">All releases ↗</a><a href="https://github.com/forby-dev/forby/releases/download/v0.1.81/SHA256SUMS.txt">SHA-256 checksums ↗</a></div>
+</section>
+<section class="section wrap setup"><div><p class="eyebrow">03 / SETUP</p><h2>Get connected</h2></div><ol><li>Download the package and install it, or extract the Linux archive.</li><li>Add an HTTPS subscription returning Xray JSON from your provider or server panel.</li><li>Select a server and connection mode, then connect. TUN may require administrator privileges.</li></ol></section>
+<section class="section wrap" id="faq"><p class="eyebrow">04 / FAQ</p><h2>Frequently asked questions</h2><div class="faq"><details><summary>Is Forby a VPN provider?</summary><p>No. Forby is a client. You need your own server or a compatible provider subscription.</p></details><details><summary>What subscription formats are supported?</summary><p>HTTPS subscriptions returning XRAY_JSON (a JSON configuration object or an array). Direct VLESS/VMess link and generic Base64 import are not currently documented as supported.</p></details><details><summary>Which protocols are supported?</summary><p>Xray JSON profiles may contain VLESS, VMess, Trojan, Shadowsocks, WireGuard, Hysteria, MASQUE, SOCKS and HTTP outbounds. REALITY and XHTTP depend on the Xray configuration and bundled core. Not all combinations have been tested.</p></details><details><summary>Does Linux support system proxy?</summary><p>Current integration targets GNOME. Other desktop environments may require additional setup.</p></details><details><summary>Where can I report a bug?</summary><p>Use GitHub Issues. Include your OS, version and error, but remove subscription URLs, passwords and other sensitive information.</p></details></div></section>
+</main>
+<footer class="wrap footer"><div><a class="brand" href="">forby<span class="dot">.</span></a><p class="muted small">Forby is an independent client in early development.</p></div><div><a href="https://github.com/forby-dev/forby#readme">Documentation</a><a href="https://github.com/forby-dev/forby/issues">Report an issue</a><a href="https://github.com/forby-dev/forby">GitHub ↗</a></div></footer>
+</body></html>

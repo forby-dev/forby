@@ -1,7 +1,0 @@
-<resources>
-    <dimen name="space_md">8dp</dimen>
-    <dimen name="space_xl">16dp</dimen>
-    <dimen name="touch_target">48dp</dimen>
-    <dimen name="status_size">17sp</dimen>
-    <dimen name="notification_icon">24dp</dimen>
-</resources>
