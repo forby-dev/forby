@@ -2,6 +2,11 @@
 
 **Forby** — нативный VPN- и прокси-клиент на базе Xray Core для Windows и Linux. Приложение написано на Rust и использует GPUI.
 
+[![Release](https://img.shields.io/github/v/release/forby-dev/forby?include_prereleases&label=release)](https://github.com/forby-dev/forby/releases)
+[![Downloads](https://img.shields.io/github/downloads/forby-dev/forby/total)](https://github.com/forby-dev/forby/releases)
+[![Rust](https://img.shields.io/badge/Rust-native-orange)](https://www.rust-lang.org/)
+[![Xray Core](https://img.shields.io/badge/Xray--core-network%20engine-blue)](https://github.com/XTLS/Xray-core)
+
 ## Возможности
 
 - Подключение через Xray Core.
