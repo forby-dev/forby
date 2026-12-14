@@ -1,0 +1,11 @@
+<resources>
+    <style name="ForbyTheme" parent="android:style/Theme.Material">
+        <item name="android:windowBackground">@color/canvas</item>
+        <item name="android:colorBackground">@color/canvas</item>
+        <item name="android:colorPrimary">@color/panel</item>
+        <item name="android:colorPrimaryDark">@color/canvas</item>
+        <item name="android:colorAccent">@color/online</item>
+        <item name="android:colorButtonNormal">@color/control</item>
+        <item name="android:navigationBarColor">@color/canvas</item>
+    </style>
+</resources>
