@@ -556,7 +556,9 @@ fn latency_label(
         }
     }
     match latency {
-        TcpLatency::Unmeasured if state.pinging => ("Проверка…".into(), palette::current().pending),
+        TcpLatency::Unmeasured if state.checking(target) => {
+            ("Проверка…".into(), palette::current().pending)
+        }
         TcpLatency::Unmeasured => ("—".into(), palette::current().disabled_text),
         TcpLatency::Unsupported if state.ping_type == profiles::PingType::Tcp => {
             ("Нет TCP".into(), palette::current().muted_text)
@@ -622,6 +624,20 @@ mod tests {
         assert_eq!(
             latency_label(&state, target, TcpLatency::Unmeasured, true).0,
             "Проверка…"
+        );
+        state.ping_target = Some(target);
+        assert_eq!(
+            latency_label(&state, target, TcpLatency::Unmeasured, true).0,
+            "Проверка…"
+        );
+        let other = ServerTarget {
+            revision: 1,
+            subscription: 0,
+            row: 1,
+        };
+        assert_eq!(
+            latency_label(&state, other, TcpLatency::Unmeasured, false).0,
+            "—"
         );
         assert_eq!(
             latency_label(&state, target, TcpLatency::Unsupported, true).0,

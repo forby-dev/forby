@@ -194,6 +194,7 @@ struct State {
     connection_error: Option<&'static str>,
     busy: bool,
     pinging: bool,
+    ping_target: Option<ServerTarget>,
     closing: bool,
 }
 
@@ -223,6 +224,7 @@ impl Default for State {
             connection_error: None,
             busy: false,
             pinging: false,
+            ping_target: None,
             closing: false,
         }
     }
@@ -317,6 +319,11 @@ impl State {
                     self.subscriptions.iter().any(|sub| !sub.servers.is_empty())
                 }
             }
+    }
+
+    // A single-server ping shows progress only on that row; a full ping covers every row.
+    fn checking(&self, target: ServerTarget) -> bool {
+        self.pinging && self.ping_target.is_none_or(|checked| checked == target)
     }
 
     fn can_ping_server(&self, target: ServerTarget) -> bool {
@@ -617,6 +624,7 @@ impl State {
             }
             Action::PingServer(target) if self.can_ping_server(target) => {
                 self.pinging = true;
+                self.ping_target = Some(target);
                 self.measured_at.remove(&target);
                 if let Some(server) = self
                     .subscriptions
@@ -630,6 +638,7 @@ impl State {
             Action::Ping if self.pinging => Command::CancelPing,
             Action::Ping if self.can_ping() => {
                 self.pinging = true;
+                self.ping_target = None;
                 Command::Ping
             }
             Action::Remove {
@@ -702,6 +711,7 @@ impl State {
         self.resetting = false;
         self.busy = false;
         self.pinging = false;
+        self.ping_target = None;
         self.measured_at.clear();
         self.connection_request = None;
         self.want_online = false;
@@ -748,6 +758,7 @@ impl State {
                 if self.ping_type != ping_type {
                     self.ping_type = ping_type;
                     self.pinging = false;
+                    self.ping_target = None;
                     self.measured_at.clear();
                     for server in self
                         .subscriptions
@@ -775,6 +786,7 @@ impl State {
             }
             Event::ServerPinged { target, latency } => {
                 self.pinging = false;
+                self.ping_target = None;
                 if target.revision == self.revision
                     && let Some(server) = self
                         .subscriptions
@@ -787,6 +799,7 @@ impl State {
             }
             Event::TcpPingStarted => {
                 self.pinging = true;
+                self.ping_target = None;
                 self.measured_at.clear();
                 // HTTPS results belong to a profile revision, independently of TCP runs.
                 for server in self
@@ -830,6 +843,7 @@ impl State {
                 latencies,
             } => {
                 self.pinging = false;
+                self.ping_target = None;
                 if revision == self.revision {
                     for (server, latency) in self
                         .subscriptions
@@ -1447,6 +1461,36 @@ mod tests {
             state.subscriptions[1].servers[1].tcp_latency,
             TcpLatency::Measured(5)
         );
+    }
+
+    #[test]
+    fn single_server_ping_marks_only_the_target_row_as_checking() {
+        let (worker, _requests) = mpsc::channel();
+        let mut state = State {
+            subscriptions: vec![subscription(&["Один", "Два"])],
+            revision: 1,
+            selection: Some((0, 0)),
+            ..State::default()
+        };
+        let target = ServerTarget {
+            revision: 1,
+            subscription: 0,
+            row: 1,
+        };
+        state.handle(Action::PingServer(target), &worker, true);
+        assert!(state.checking(target));
+        assert!(!state.checking(ServerTarget { row: 0, ..target }));
+        state.apply(
+            Event::ServerPinged {
+                target,
+                latency: TcpLatency::Unmeasured,
+            },
+            &worker,
+        );
+        assert!(!state.checking(target));
+        state.handle(Action::Ping, &worker, true);
+        assert!(state.checking(target));
+        assert!(state.checking(ServerTarget { row: 0, ..target }));
     }
 
     #[test]
