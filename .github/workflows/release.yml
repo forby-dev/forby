@@ -23,99 +23,54 @@ env:
 
 jobs:
   recover-desktop:
-    name: Publish existing Windows and Linux packages
+    name: Publish already-built Windows and Linux packages
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
       actions: read
     outputs:
-      reused: ${{ steps.recovery.outputs.reused }}
+      reused: ${{ steps.publish.outputs.reused }}
     steps:
-      - name: Checkout exact source revision (SHA-256 compatible)
-        shell: bash
-        run: |
-          set -euo pipefail
-          case "$GITHUB_SHA" in
-            *[!0-9a-f]*) echo "Invalid commit ID" >&2; exit 1 ;;
-          esac
-          case "${#GITHUB_SHA}" in
-            64) object_format=sha256 ;;
-            40) object_format=sha1 ;;
-            *) echo "Unsupported commit ID length" >&2; exit 1 ;;
-          esac
-          git init --object-format="$object_format"
-          git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
-          git -c protocol.version=2 fetch --no-tags --depth=1 origin "$GITHUB_SHA"
-          git checkout --detach FETCH_HEAD
-          actual=$(git rev-parse HEAD)
-          if [[ "$actual" != "$GITHUB_SHA" ]]; then
-            echo "Source ref changed: expected $GITHUB_SHA, got $actual. Run again at the desired revision." >&2
-            exit 1
-          fi
-          git rev-parse --show-object-format
-          git log -1 --format='%H %s'
-
-      - name: Check whether existing artifacts match current source
-        id: check
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          echo "reuse=false" >> "$GITHUB_OUTPUT"
-          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["package"]["version"])')
-          if [[ "$version" != "0.1.82" ]]; then exit 0; fi
-          old=53409c8c337575b01ac8e635ba5917fca64455e33d4f7f146f71baf603fbb722
-          git fetch --no-tags --depth=1 origin "$old"
-          if ! git diff --quiet "$old" HEAD -- . ':(exclude).github/workflows/release.yml'; then
-            echo "Application sources changed; refusing to reuse existing packages."
-            exit 0
-          fi
-          if gh release view v0.1.82 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "Release already exists; skip recovery."
-            exit 0
-          fi
-          echo "reuse=true" >> "$GITHUB_OUTPUT"
-      - name: Download successful Windows artifact
-        if: steps.check.outputs.reuse == 'true'
+      - name: Download existing Windows artifact (no rebuild)
         uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
           run-id: 49625036229
           name: windows-x64
-          path: recovered/windows
-      - name: Download successful Linux artifact
-        if: steps.check.outputs.reuse == 'true'
+          path: release/windows
+      - name: Download existing Linux artifact (no rebuild)
         uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
           run-id: 49625036229
           name: linux-x64
-          path: recovered/linux
-      - name: Publish verified existing desktop packages
-        id: recovery
-        if: steps.check.outputs.reuse == 'true'
+          path: release/linux
+      - name: Publish the two existing packages
+        id: publish
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
-          old=53409c8c337575b01ac8e635ba5917fca64455e33d4f7f146f71baf603fbb722
-          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["package"]["version"])')
+          version=0.1.82
+          source_sha=53409c8c337575b01ac8e635ba5917fca64455e33d4f7f146f71baf603fbb722
           win="Forby-$version-windows-x64-setup.exe"
           linux="Forby-$version-linux-x64.tar.gz"
-          for platform in windows-x64 linux-x64; do
-            test "$(tr -d '\r\n' < "recovered/$platform/source-$platform.txt")" = "$old"
-          done
-          test -s "recovered/windows/$win"
-          test -s "recovered/linux/$linux"
-          mkdir -p recovered/checksums
-          cp "recovered/windows/$win" "recovered/linux/$linux" recovered/checksums/
-          cd recovered/checksums
+          test "$(tr -d '\r\n' < release/windows/source-windows-x64.txt)" = "$source_sha"
+          test "$(tr -d '\r\n' < release/linux/source-linux-x64.txt)" = "$source_sha"
+          test -s "release/windows/$win"
+          test -s "release/linux/$linux"
+          if gh release view "v$version" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release v$version already exists; refusing to overwrite it."
+            exit 1
+          fi
+          mkdir -p release/publish
+          cp "release/windows/$win" "release/linux/$linux" release/publish/
+          cd release/publish
           sha256sum "$win" "$linux" > SHA256SUMS.txt
           gh release create "v$version" "$win" "$linux" SHA256SUMS.txt \
-            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --repo "$GITHUB_REPOSITORY" --target "$source_sha" \
             --title "Forby $version" --prerelease \
             --notes "Experimental Windows x64 and Linux x64 builds, built successfully by GitHub Actions. Xray Core is bundled. Linux targets Ubuntu 24.04 and compatible systems; the system proxy targets GNOME. Verify SHA256SUMS.txt before installing."
           echo "reused=true" >> "$GITHUB_OUTPUT"
