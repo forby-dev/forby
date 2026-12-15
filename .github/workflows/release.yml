@@ -23,107 +23,60 @@ env:
 
 jobs:
   recover-desktop:
-    name: Publish existing Windows and Linux packages
-    if: github.ref == 'refs/heads/main'
+    name: Skip stale prebuilt-artifact recovery for the Windows-only release
+    if: false # Build a fresh Windows installer instead.
     runs-on: ubuntu-24.04
     permissions:
       contents: write
       actions: read
     outputs:
-      reused: ${{ steps.recovery.outputs.reused }}
+      reused: ${{ steps.publish.outputs.reused }}
     steps:
-      - name: Checkout exact source revision (SHA-256 compatible)
+      - name: Download existing Windows artifact (no rebuild)
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 49625036229
+          name: windows-x64
+          path: release
+      - name: Download existing Linux artifact (no rebuild)
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 49625036229
+          name: linux-x64
+          path: release
+      - name: Publish the two existing packages
+        id: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
-          case "$GITHUB_SHA" in
-            *[!0-9a-f]*) echo "Invalid commit ID" >&2; exit 1 ;;
-          esac
-          case "${#GITHUB_SHA}" in
-            64) object_format=sha256 ;;
-            40) object_format=sha1 ;;
-            *) echo "Unsupported commit ID length" >&2; exit 1 ;;
-          esac
-          git init --object-format="$object_format"
-          git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
-          git -c protocol.version=2 fetch --no-tags --depth=1 origin "$GITHUB_REF"
-          git checkout --detach FETCH_HEAD
-          actual=$(git rev-parse HEAD)
-          if [[ "$actual" != "$GITHUB_SHA" ]]; then
-            echo "Source ref changed: expected $GITHUB_SHA, got $actual. Run again at the desired revision." >&2
+          version=0.1.82
+          source_sha=53409c8c337575b01ac8e635ba5917fca64455e33d4f7f146f71baf603fbb722
+          win="Forby-$version-windows-x64-setup.exe"
+          linux="Forby-$version-linux-x64.tar.gz"
+          test "$(tr -d '\r\n' < release/source-windows-x64.txt)" = "$source_sha"
+          test "$(tr -d '\r\n' < release/source-linux-x64.txt)" = "$source_sha"
+          test -s "release/$win"
+          test -s "release/$linux"
+          if gh release view "v$version" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release v$version already exists; refusing to overwrite it."
             exit 1
           fi
-          git rev-parse --show-object-format
-          git log -1 --format='%H %s'
-
-      - name: Check whether existing artifacts match current source
-        id: check
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          echo "reuse=false" >> "$GITHUB_OUTPUT"
-          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["package"]["version"])')
-          if [[ "$version" != "0.1.81" ]]; then exit 0; fi
-          old=de65d18e7c492ff11f83b3460b9e68669f1c548bcea64579ab6d7219f53a2202
-          git fetch --no-tags --depth=50 origin "$GITHUB_REF"
-          if ! git diff --quiet "$old" HEAD -- . ':(exclude).github/workflows/release.yml'; then
-            echo "Source changed; existing packages will not be reused."
-            exit 0
-          fi
-          if gh release view v0.1.81 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "Release already exists; skip recovery."
-            exit 0
-          fi
-          echo "reuse=true" >> "$GITHUB_OUTPUT"
-      - name: Download successful Windows artifact
-        if: steps.check.outputs.reuse == 'true'
-        uses: actions/download-artifact@v4
-        with:
-          github-token: ${{ github.token }}
-          run-id: 49314332059
-          name: windows-x64
-          path: recovered
-      - name: Download successful Linux artifact
-        if: steps.check.outputs.reuse == 'true'
-        uses: actions/download-artifact@v4
-        with:
-          github-token: ${{ github.token }}
-          run-id: 49314332059
-          name: linux-x64
-          path: recovered
-      - name: Publish verified existing desktop packages
-        id: recovery
-        if: steps.check.outputs.reuse == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          old=de65d18e7c492ff11f83b3460b9e68669f1c548bcea64579ab6d7219f53a2202
-          cd recovered
-          for platform in windows-x64 linux-x64; do
-            test "$(tr -d '\r\n' < "source-$platform.txt")" = "$old"
-          done
-          win=Forby-0.1.81-windows-x64-setup.exe
-          linux=Forby-0.1.81-linux-x64.tar.gz
-          test -s "$win"
-          test -s "$linux"
+          mkdir -p release/publish
+          cp "release/$win" "release/$linux" release/publish/
+          cd release/publish
           sha256sum "$win" "$linux" > SHA256SUMS.txt
-          # The artifacts were built from identical application sources. Target
-          # the current default branch, not the historical workflow commit:
-          # GitHub requires extra workflow permissions for the latter.
-          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
-          gh release create v0.1.81 "$win" "$linux" SHA256SUMS.txt \
-            --repo "$GITHUB_REPOSITORY" --target main \
-            --title "Forby 0.1.81" --prerelease \
-            --notes "Experimental Windows x64 and Linux x64 builds. macOS packages are pending. Xray Core is bundled. Linux targets Ubuntu 24.04 and compatible systems; the system proxy targets GNOME. Verify SHA256SUMS.txt before installing. VPN functionality has not been validated on every platform."
+          gh release create "v$version" "$win" "$linux" SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" --target "$source_sha" \
+            --title "Forby $version" --prerelease \
+            --notes "Experimental Windows x64 and Linux x64 builds, built successfully by GitHub Actions. Xray Core is bundled. Linux targets Ubuntu 24.04 and compatible systems; the system proxy targets GNOME. Verify SHA256SUMS.txt before installing."
           echo "reused=true" >> "$GITHUB_OUTPUT"
 
   build-desktop:
-    needs: recover-desktop
-    if: always() && !cancelled() && needs.recover-desktop.outputs.reused != 'true'
+    if: github.ref == 'refs/heads/main' # Build Windows x64 only for this release.
     name: ${{ matrix.platform }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
@@ -134,11 +87,6 @@ jobs:
           - os: windows-2022
             platform: windows-x64
             target: x86_64-pc-windows-msvc
-          - os: ubuntu-24.04
-            platform: linux-x64
-            target: x86_64-unknown-linux-gnu
-            xray: Xray-linux-64.zip
-            sha256: b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82
 
     steps:
       - name: Checkout exact source revision (SHA-256 compatible)
@@ -155,7 +103,7 @@ jobs:
           esac
           git init --object-format="$object_format"
           git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
-          git -c protocol.version=2 fetch --no-tags --depth=1 origin "$GITHUB_REF"
+          git -c protocol.version=2 fetch --no-tags --depth=1 origin "$GITHUB_SHA"
           git checkout --detach FETCH_HEAD
           actual=$(git rev-parse HEAD)
           if [[ "$actual" != "$GITHUB_SHA" ]]; then
@@ -299,6 +247,7 @@ jobs:
           if-no-files-found: error
 
   build-macos:
+    if: false # This release is Windows-only.
     name: ${{ matrix.platform }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
@@ -476,9 +425,8 @@ jobs:
           if-no-files-found: error
 
   publish-desktop:
-    name: Publish Windows and Linux
-    needs: [recover-desktop, build-desktop]
-    if: always() && !cancelled() && (needs.build-desktop.result == 'success' || needs.build-desktop.result == 'failure')
+    needs: [build-desktop]
+    if: needs.build-desktop.result == 'success'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -507,17 +455,10 @@ jobs:
           git rev-parse --show-object-format
           git log -1 --format='%H %s'
 
-      - name: Download Windows package if present
-        continue-on-error: true
+      - name: Download Windows installer
         uses: actions/download-artifact@v4
         with:
           name: windows-x64
-          path: release
-      - name: Download Linux package if present
-        continue-on-error: true
-        uses: actions/download-artifact@v4
-        with:
-          name: linux-x64
           path: release
       - name: Publish available packages without replacing existing binaries
         env:
@@ -535,7 +476,7 @@ jobs:
           mkdir -p release
           cd release
           packages=()
-          for platform in windows-x64 linux-x64; do
+          for platform in windows-x64; do
             case "$platform" in
               windows-x64) ext=setup.exe; separator=- ;;
               linux-x64) ext=tar.gz; separator=. ;;
@@ -573,21 +514,21 @@ jobs:
             fi
             gh release create "$tag" "${packages[@]}" --repo "$GITHUB_REPOSITORY" \
               "${target_args[@]}" --title "Forby $version" --prerelease \
-              --notes "Experimental desktop builds. See Assets for available platforms. Xray Core is bundled. Linux targets Ubuntu 24.04; system proxy targets GNOME. macOS packages are ad-hoc signed, not Apple-notarized. VPN functionality has not been validated on every platform."
+              --notes "Experimental Windows x64 build. Xray Core is bundled. Verify SHA256SUMS.txt before installing. VPN functionality has not been validated on every system configuration."
           fi
           mkdir -p checksums
           gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir checksums \
-            --pattern '*.exe' --pattern '*.tar.gz' --pattern '*.dmg'
+            --pattern '*.exe'
           (cd checksums && find . -maxdepth 1 -type f -print0 | sort -z | xargs -0 sha256sum) > SHA256SUMS.txt
           gh release upload "$tag" SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber
           available=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep -v '^SHA256SUMS.txt$')
-          printf 'Experimental desktop builds. Available packages:\n\n%s\n\nXray Core is bundled. Linux targets Ubuntu 24.04 and compatible systems; system proxy targets GNOME. macOS packages are ad-hoc signed, not Apple-notarized. VPN functionality has not been validated on every platform. Verify SHA256SUMS.txt before installing.\n' "$available" > release-notes.txt
+          printf 'Experimental Windows x64 build. Available package:\n\n%s\n\nXray Core is bundled. Verify SHA256SUMS.txt before installing. VPN functionality has not been validated on every system configuration.\n' "$available" > release-notes.txt
           gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --notes-file release-notes.txt
 
   publish-macos:
+    if: false # This release is Windows-only.
     name: Publish available macOS packages
     needs: [recover-desktop, publish-desktop, build-macos]
-    if: always() && !cancelled() && (needs.build-macos.result == 'success' || needs.build-macos.result == 'failure' || needs.build-macos.result == 'cancelled')
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -685,3 +626,5 @@ jobs:
           available=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep -v '^SHA256SUMS.txt$')
           printf 'Experimental desktop builds. Available packages:\n\n%s\n\nXray Core is bundled. Linux targets Ubuntu 24.04 and compatible systems; system proxy targets GNOME. macOS packages are ad-hoc signed, not Apple-notarized. VPN functionality has not been validated on every platform. Verify SHA256SUMS.txt before installing.\n' "$available" > release-notes.txt
           gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --notes-file release-notes.txt
+
+# Trigger the versioned release workflow from the current main revision.
