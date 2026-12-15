@@ -134,11 +134,6 @@ jobs:
           - os: windows-2022
             platform: windows-x64
             target: x86_64-pc-windows-msvc
-          - os: ubuntu-24.04
-            platform: linux-x64
-            target: x86_64-unknown-linux-gnu
-            xray: Xray-linux-64.zip
-            sha256: b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82
 
     steps:
       - name: Checkout exact source revision (SHA-256 compatible)
@@ -299,6 +294,7 @@ jobs:
           if-no-files-found: error
 
   build-macos:
+    if: false # This release is Windows-only.
     name: ${{ matrix.platform }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
@@ -585,6 +581,7 @@ jobs:
           gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --notes-file release-notes.txt
 
   publish-macos:
+    if: false # This release is Windows-only.
     name: Publish available macOS packages
     needs: [recover-desktop, publish-desktop, build-macos]
     if: always() && !cancelled() && (needs.build-macos.result == 'success' || needs.build-macos.result == 'failure' || needs.build-macos.result == 'cancelled')
