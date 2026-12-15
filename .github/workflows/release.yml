@@ -23,8 +23,8 @@ env:
 
 jobs:
   recover-desktop:
-    name: Publish already-built Windows and Linux packages
-    if: github.ref == 'refs/heads/main'
+    name: Skip stale prebuilt-artifact recovery for the Windows-only release
+    if: false # Build a fresh Windows installer instead.
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -76,8 +76,7 @@ jobs:
           echo "reused=true" >> "$GITHUB_OUTPUT"
 
   build-desktop:
-    needs: recover-desktop
-    if: false # Existing Windows and Linux builds are being published; do not rebuild.
+    if: github.ref == 'refs/heads/main' # Build Windows x64 only for this release.
     name: ${{ matrix.platform }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
@@ -426,9 +425,8 @@ jobs:
           if-no-files-found: error
 
   publish-desktop:
-    if: false # Recovery job publishes the existing packages. Publish Windows and Linux
-    needs: [recover-desktop, build-desktop]
-    if: always() && !cancelled() && (needs.build-desktop.result == 'success' || needs.build-desktop.result == 'failure')
+    needs: [build-desktop]
+    if: needs.build-desktop.result == 'success'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -457,17 +455,10 @@ jobs:
           git rev-parse --show-object-format
           git log -1 --format='%H %s'
 
-      - name: Download Windows package if present
-        continue-on-error: true
+      - name: Download Windows installer
         uses: actions/download-artifact@v4
         with:
           name: windows-x64
-          path: release
-      - name: Download Linux package if present
-        continue-on-error: true
-        uses: actions/download-artifact@v4
-        with:
-          name: linux-x64
           path: release
       - name: Publish available packages without replacing existing binaries
         env:
@@ -485,7 +476,7 @@ jobs:
           mkdir -p release
           cd release
           packages=()
-          for platform in windows-x64 linux-x64; do
+          for platform in windows-x64; do
             case "$platform" in
               windows-x64) ext=setup.exe; separator=- ;;
               linux-x64) ext=tar.gz; separator=. ;;
@@ -523,15 +514,15 @@ jobs:
             fi
             gh release create "$tag" "${packages[@]}" --repo "$GITHUB_REPOSITORY" \
               "${target_args[@]}" --title "Forby $version" --prerelease \
-              --notes "Experimental desktop builds. See Assets for available platforms. Xray Core is bundled. Linux targets Ubuntu 24.04; system proxy targets GNOME. macOS packages are ad-hoc signed, not Apple-notarized. VPN functionality has not been validated on every platform."
+              --notes "Experimental Windows x64 build. Xray Core is bundled. Verify SHA256SUMS.txt before installing. VPN functionality has not been validated on every system configuration."
           fi
           mkdir -p checksums
           gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir checksums \
-            --pattern '*.exe' --pattern '*.tar.gz' --pattern '*.dmg'
+            --pattern '*.exe'
           (cd checksums && find . -maxdepth 1 -type f -print0 | sort -z | xargs -0 sha256sum) > SHA256SUMS.txt
           gh release upload "$tag" SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber
           available=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep -v '^SHA256SUMS.txt$')
-          printf 'Experimental desktop builds. Available packages:\n\n%s\n\nXray Core is bundled. Linux targets Ubuntu 24.04 and compatible systems; system proxy targets GNOME. macOS packages are ad-hoc signed, not Apple-notarized. VPN functionality has not been validated on every platform. Verify SHA256SUMS.txt before installing.\n' "$available" > release-notes.txt
+          printf 'Experimental Windows x64 build. Available package:\n\n%s\n\nXray Core is bundled. Verify SHA256SUMS.txt before installing. VPN functionality has not been validated on every system configuration.\n' "$available" > release-notes.txt
           gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --notes-file release-notes.txt
 
   publish-macos:
