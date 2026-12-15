@@ -58,40 +58,41 @@ impl Forby {
         } else {
             protocol.to_uppercase()
         };
-        let badge = div()
+        let status_tint = status.tint();
+        let indicator = div()
             .id("status")
             .role(Role::Status)
             .aria_label(format!("{} · {name}", status.label()))
-            .px(space::LG)
-            .py(space::SM)
+            .tooltip(control::hint(status.label()))
+            .flex_shrink_0()
+            .size(px(22.))
             .rounded_full()
-            .bg(rgb(status.tint()).opacity(0.09))
+            .bg(rgb(status_tint).opacity(0.09))
             .flex()
-            .gap(space::MD)
             .items_center()
-            .text_color(rgb(status.tint()))
-            .text_size(typography::LARGE)
+            .justify_center()
+            .text_color(rgb(status_tint))
             .when(matches!(status, ConnectionStatus::Pending(_)), |row| {
                 row.child(spinner("connecting"))
             })
-            .when(status == ConnectionStatus::Online, |row| {
-                row.child(icon(SHIELD_ICON).text_color(rgb(status.tint())))
-            })
-            .when(
-                matches!(
-                    status,
-                    ConnectionStatus::Offline | ConnectionStatus::Error(_)
-                ),
-                |row| row.child(div().size(px(8.)).rounded_full().bg(rgb(status.tint()))),
-            )
-            .child(status.label());
+            .when(!matches!(status, ConnectionStatus::Pending(_)), |row| {
+                row.child(div().size(px(9.)).rounded_full().bg(rgb(status_tint)))
+            });
         let title = div()
             .id("current-server")
+            .flex()
+            .items_center()
+            .gap(space::LG)
             .max_w_full()
-            .text_size(if short { px(24.) } else { typography::WELCOME })
-            .font_weight(typography::EMPHASIS)
             .tooltip(control::hint(format!("{name} · {details}")))
-            .child(flags::prominent_label(name));
+            .child(indicator)
+            .child(
+                div()
+                    .min_w_0()
+                    .text_size(if short { px(24.) } else { typography::WELCOME })
+                    .font_weight(typography::EMPHASIS)
+                    .child(flags::prominent_label(name)),
+            );
         let checks = state.check_server().map(|(target, server)| {
             let (latency, tint) = match server.tcp_latency {
                 TcpLatency::Unsupported => ("—".into(), p.disabled_text),
@@ -136,7 +137,6 @@ impl Forby {
             .justify_center()
             .w_full()
             .gap(if short { space::SM } else { space::XL })
-            .child(badge)
             .child(title)
             .child(self.toggle(status, false, window, cx))
             .when_some(checks, |parent, (button, ping)| {

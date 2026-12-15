@@ -42,7 +42,6 @@ use crate::{
 };
 
 const PANEL_ICON: &[u8] = include_bytes!("../../assets/forby/panel.svg");
-const SHIELD_ICON: &[u8] = include_bytes!("../../assets/forby/shield.svg");
 const TIMER_ICON: &[u8] = include_bytes!("../../assets/lucide/timer.svg");
 const SEARCH_ICON: &[u8] = include_bytes!("../../assets/lucide/search.svg");
 const CLOSE_ICON: &[u8] = include_bytes!("../../assets/forby/close.svg");
