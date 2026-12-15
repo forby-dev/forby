@@ -65,6 +65,7 @@ enum Action {
     SetAppearance(crate::profiles::Appearance),
     ResetStatistics,
     ResetStatisticsConfirmed,
+    StopZapret,
     Journal,
     Reset,
     ResetConfirmed {
@@ -538,6 +539,7 @@ impl State {
                 });
             }
             Action::ResetStatisticsConfirmed if self.can_reset() => Command::ResetStatistics,
+            Action::StopZapret => Command::StopZapret,
             Action::Journal => {
                 if let Err(error) = journal::open() {
                     self.feedback = Some((error.to_string(), true));
@@ -784,6 +786,21 @@ impl State {
                     return self.set_autostart(false);
                 }
             }
+            Event::ZapretRunning(true) if !self.closing => {
+                return Some(Effect::Confirm {
+                    message: "Закрыть zapret?".into(),
+                    detail: Some(
+                        "В фоне запущен zapret (github.com/Flowseal/zapret-discord-youtube). Он может конфликтовать с VPN.",
+                    ),
+                    label: "Закрыть zapret",
+                    action: Box::new(Action::StopZapret),
+                });
+            }
+            Event::ZapretRunning(_) => {}
+            Event::ZapretStopFinished(Some(message)) => {
+                self.feedback = Some((message, true));
+            }
+            Event::ZapretStopFinished(None) => {}
             Event::ServerPinged { target, latency } => {
                 self.pinging = false;
                 self.ping_target = None;
@@ -1098,6 +1115,41 @@ mod tests {
             server: name.into(),
             outbound: "vless".into(),
         }
+    }
+
+    #[test]
+    fn startup_zapret_offer_closes_it_only_after_confirmation() {
+        let (worker, requests) = mpsc::channel();
+        let mut state = State::default();
+        assert!(state.apply(Event::ZapretRunning(false), &worker).is_none());
+        let Some(Effect::Confirm {
+            message,
+            detail,
+            label,
+            action,
+        }) = state.apply(Event::ZapretRunning(true), &worker)
+        else {
+            panic!("expected zapret confirmation")
+        };
+        assert_eq!(message, "Закрыть zapret?");
+        assert!(
+            detail
+                .unwrap()
+                .contains("github.com/Flowseal/zapret-discord-youtube")
+        );
+        assert_eq!(label, "Закрыть zapret");
+        assert!(matches!(*action, Action::StopZapret));
+        assert!(requests.try_recv().is_err());
+        state.handle(*action, &worker, true);
+        assert!(matches!(requests.try_recv(), Ok(Command::StopZapret)));
+        state.apply(
+            Event::ZapretStopFinished(Some("Закрытие zapret отменено".into())),
+            &worker,
+        );
+        assert_eq!(
+            state.feedback,
+            Some(("Закрытие zapret отменено".into(), true))
+        );
     }
 
     #[test]

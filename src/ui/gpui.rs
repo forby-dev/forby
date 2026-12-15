@@ -140,6 +140,7 @@ pub(super) fn run(login: bool, autostart: anyhow::Result<bool>) {
                     let _ = events.try_send(Action::Worker(event));
                 },
             );
+            let _ = worker.send(Command::CheckZapret);
             let mut desktop = Desktop {
                 view,
                 worker,

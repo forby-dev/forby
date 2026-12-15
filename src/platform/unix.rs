@@ -78,6 +78,14 @@ pub(super) fn bind_outbound_interface(
     }
 }
 
+pub fn zapret_running() -> bool {
+    false
+}
+
+pub fn stop_zapret() -> Result<()> {
+    Ok(())
+}
+
 pub fn elevated_for(mode: Mode) -> bool {
     mode != Mode::Proxy || cfg!(target_os = "macos")
 }

@@ -50,6 +50,9 @@ use super::DeviceInfo;
 mod tun_service;
 pub use tun_service::{helper_listener, start_tun_service, tun_service_command};
 
+mod zapret;
+pub use zapret::{STOP_ZAPRET_ARG, stop_zapret, stop_zapret_elevated, zapret_running};
+
 pub(super) fn outbound_interface(address: SocketAddr) -> Option<NonZeroU32> {
     let address = SockAddr::from(address);
     let mut index = 0;

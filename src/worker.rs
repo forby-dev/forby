@@ -60,6 +60,10 @@ pub enum Command {
     SetAppearance(profiles::Appearance),
     ResetStatistics,
     #[cfg(not(target_os = "android"))]
+    CheckZapret,
+    #[cfg(not(target_os = "android"))]
+    StopZapret,
+    #[cfg(not(target_os = "android"))]
     Reset {
         revision: u64,
     },
@@ -121,6 +125,10 @@ pub enum Event {
     Appearance(profiles::Appearance),
     #[cfg(not(target_os = "android"))]
     ResetFinished(Option<String>),
+    #[cfg(not(target_os = "android"))]
+    ZapretRunning(bool),
+    #[cfg(not(target_os = "android"))]
+    ZapretStopFinished(Option<String>),
     #[cfg(target_os = "android")]
     Latency(Option<Vec<Option<u64>>>),
     #[cfg(not(target_os = "android"))]
@@ -439,6 +447,26 @@ impl<F: Fn(Event)> Worker<F> {
                     self.send(Event::SettingsError(error.to_string()));
                 }
                 result
+            }
+            #[cfg(not(target_os = "android"))]
+            Command::CheckZapret => {
+                self.send(Event::ZapretRunning(crate::platform::zapret_running()));
+                Ok(())
+            }
+            #[cfg(not(target_os = "android"))]
+            Command::StopZapret => {
+                self.journal.write("Закрытие zapret", false);
+                let result = crate::platform::stop_zapret();
+                match &result {
+                    Ok(()) => self.journal.write("Zapret закрыт", false),
+                    Err(error) => self
+                        .journal
+                        .write(&format!("Не удалось закрыть zapret. {error:#}"), true),
+                }
+                self.send(Event::ZapretStopFinished(
+                    result.err().map(|error| error.to_string()),
+                ));
+                Ok(())
             }
             #[cfg(target_os = "android")]
             Command::Ping => self.start_ping().inspect_err(|_| {

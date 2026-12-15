@@ -15,6 +15,13 @@ mod worker;
 pub fn run() {
     let args: Vec<_> = std::env::args().skip(1).collect();
     #[cfg(windows)]
+    if matches!(args.as_slice(), [command] if command == platform::STOP_ZAPRET_ARG) {
+        if platform::stop_zapret_elevated().is_err() {
+            std::process::exit(1);
+        }
+        return;
+    }
+    #[cfg(windows)]
     if let [command] = args.as_slice()
         && let Some(result) = platform::tun_service_command(command)
     {
