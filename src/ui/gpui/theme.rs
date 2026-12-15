@@ -35,7 +35,7 @@ pub mod dimensions {
     pub const TOP_BAR: Pixels = px(52.);
     pub const SUMMARY: Pixels = px(68.);
     pub const DIVIDER: Pixels = px(24.);
-    pub const METRICS: Pixels = px(92.);
+    pub const METRICS: Pixels = px(78.);
     pub const LIST_TOOLBAR: Pixels = px(58.);
     pub const SERVER_TOOLBAR: Pixels = px(60.);
     pub const NOTICE: Pixels = px(44.);
@@ -45,12 +45,12 @@ pub mod dimensions {
     pub const SWITCH_KNOB: Pixels = px(16.);
     pub const SEARCH_CLEAR: Pixels = px(26.);
     pub const ROW_HEIGHT: Pixels = px(52.);
-    pub const PRIMARY_HEIGHT: Pixels = px(56.);
-    pub const PRIMARY_WIDTH: Pixels = px(284.);
+    pub const PRIMARY_HEIGHT: Pixels = px(50.);
+    pub const PRIMARY_WIDTH: Pixels = px(252.);
     pub const PING_BUTTON_WIDTH: Pixels = px(112.);
     pub const ICON: Pixels = px(18.);
     pub const MENU_ICON: Pixels = px(15.);
-    pub const POWER_ICON: Pixels = px(20.);
+    pub const POWER_ICON: Pixels = px(18.);
     pub const BORDER: Pixels = px(1.);
     pub const STATUS_DOT: Pixels = px(9.);
     pub const PING_FACE: Pixels = px(22.);

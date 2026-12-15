@@ -101,7 +101,6 @@ impl Forby {
                     "Настройки · Ctrl+,"
                 }))
                 .child(icon(SETTINGS_ICON).text_color(rgb(p.muted_text)))
-                .when(!compact, |b| b.child("Настройки"))
                 .on_click(cx.listener(|this, _, _, _| {
                     let _ = this.events.try_send(Action::Navigate(Page::Settings));
                 }))
@@ -153,22 +152,44 @@ impl Forby {
             } else {
                 px(310.)
             };
+            let refresh = control(
+                "refresh-selected",
+                self.state.can_edit() && self.state.selected_subscription().is_some(),
+                Kind::Tool,
+                |b| {
+                    b.h_full()
+                        .px(space::LG)
+                        .rounded(radius::PANEL)
+                        .accessibility_label("Обновить выбранную подписку")
+                        .tooltip(control::hint("Обновить выбранную подписку"))
+                        .child(icon(REFRESH_ICON).text_color(rgb(p.muted_text)))
+                        .on_click(cx.listener(|this, _, _, _| {
+                            let _ = this.events.try_send(Action::RefreshSelected);
+                        }))
+                },
+            );
             bar = bar
                 .child(
                     div()
+                        .flex()
+                        .items_center()
+                        .gap(space::SM)
+                        .h(dimensions::TOP_BAR)
                         .min_w_0()
                         .w(width)
-                        .child(self.subscription_picker(compact, cx)),
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(self.subscription_picker(compact, cx)),
+                        )
+                        .child(refresh),
                 )
                 .child(div().flex_1().min_w_0());
-            if layout.split && has_list {
-                bar = bar.child(details);
-            }
         }
         bar.when(self.state.selected_server().is_some(), |bar| {
             bar.child(self.mode_menu(layout.compact_mode))
         })
-        .when(!compact, |bar| bar.child(self.requests_button(enabled, cx)))
         .child(settings)
     }
 

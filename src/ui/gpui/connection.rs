@@ -92,65 +92,41 @@ impl Forby {
             .font_weight(typography::EMPHASIS)
             .tooltip(control::hint(format!("{name} · {details}")))
             .child(flags::prominent_label(name));
-        let divider = || {
-            div()
-                .w(px(1.))
-                .h(px(14.))
-                .flex_shrink_0()
-                .bg(rgb(p.control_border))
-        };
-        let mut checks = div()
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap(if window.viewport_size().width < px(560.) {
-                space::SM
-            } else {
-                space::MD
-            })
-            .max_w_full()
-            .h(dimensions::BUTTON_HEIGHT)
-            .text_color(rgb(p.muted_text))
-            .child(div().truncate().min_w_0().child(details));
-        if let Some((target, server)) = state.selected_server()
-            && (!state.target_differs() || state.connection_pending())
-        {
-            let (latency, _) = latency_label(state, target, server.tcp_latency, false);
-            let label = format!("Проверить {}", state.ping_type.label());
-            let hint = if latency.ends_with('*') {
-                "Проверить этот сервер. * Результату больше 10 минут"
-            } else {
-                "Проверить этот сервер"
+        let checks = state.check_server().map(|(target, server)| {
+            let (latency, tint) = match server.tcp_latency {
+                TcpLatency::Unsupported => ("—".into(), p.disabled_text),
+                latency => latency_label(state, target, latency, false),
             };
-            checks = checks
-                .child(divider())
-                .child(
-                    div()
+            let hint = "Проверить пинг по HTTPS GET";
+            let button = control(
+                "ping-selected",
+                state.can_check_server(target),
+                Kind::Quiet,
+                |b| {
+                    b.px(space::MD)
                         .flex_shrink_0()
-                        .child(format!("{}  {latency}", state.ping_type.label())),
-                )
-                .child(divider())
-                .child(control(
-                    "ping-selected",
-                    state.can_ping_server(target),
-                    Kind::Quiet,
-                    |b| {
-                        b.px(space::MD)
-                            .flex_shrink_0()
-                            .tooltip(control::hint(hint))
-                            .accessibility_label(format!("{label}, {name}, {latency}"))
-                            .child(
-                                icon(REFRESH_ICON)
-                                    .size(px(14.))
-                                    .text_color(rgb(p.muted_text)),
-                            )
-                            .child(div().text_color(rgb(p.muted_text)).child(label))
-                            .on_click(cx.listener(move |this, _, _, _| {
-                                let _ = this.events.try_send(Action::PingServer(target));
-                            }))
-                    },
-                ));
-        }
+                        .tooltip(control::hint(hint))
+                        .accessibility_label(format!("Проверить, {name}, {latency}"))
+                        .child(
+                            icon(REFRESH_ICON)
+                                .size(px(14.))
+                                .text_color(rgb(p.muted_text)),
+                        )
+                        .child(div().text_color(rgb(p.muted_text)).child("Проверить"))
+                        .on_click(cx.listener(move |this, _, _, _| {
+                            let _ = this.events.try_send(Action::CheckServer(target));
+                        }))
+                },
+            );
+            let ping = div()
+                .flex_shrink_0()
+                .text_size(px(13.))
+                .font_family(typography::MONO)
+                .text_color(rgb(tint))
+                .whitespace_nowrap()
+                .child(latency);
+            (button, ping)
+        });
         div()
             .flex()
             .flex_1()
@@ -163,7 +139,16 @@ impl Forby {
             .child(badge)
             .child(title)
             .child(self.toggle(status, false, window, cx))
-            .child(checks)
+            .when_some(checks, |parent, (button, ping)| {
+                parent.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(space::MD)
+                        .child(button)
+                        .child(ping),
+                )
+            })
     }
 
     pub(super) fn summary(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -307,7 +292,7 @@ impl Forby {
                         dimensions::PRIMARY_HEIGHT
                     })
                     .rounded(radius::PRIMARY)
-                    .text_size(if summary { typography::BODY } else { px(17.) })
+                    .text_size(if summary { typography::BODY } else { px(16.) })
                     .font_weight(typography::EMPHASIS)
                     .child(face)
                     .on_click(cx.listener(|this, _, _, _| {
@@ -349,7 +334,7 @@ impl Render for Session {
                 .child(metric_label(image, label, compact))
         };
         let time = tile(
-            icon(CLOCK_ICON).size(px(16.)).text_color(rgb(p.muted_text)),
+            icon(CLOCK_ICON).size(px(14.)).text_color(rgb(p.muted_text)),
             "Время сеанса",
         )
         .id("session-time")
@@ -360,9 +345,9 @@ impl Render for Session {
                 .flex()
                 .items_center()
                 .justify_center()
-                .h(if show_rates { px(46.) } else { px(28.) })
+                .h(if show_rates { px(38.) } else { px(24.) })
                 .font_family(typography::MONO)
-                .text_size(if compact { px(16.) } else { px(20.) })
+                .text_size(if compact { px(15.) } else { px(18.) })
                 .child(elapsed),
         );
         let traffic = |index: usize, label: &'static str| {
@@ -372,7 +357,7 @@ impl Render for Session {
                 -std::f32::consts::FRAC_PI_2
             };
             let arrow = icon(ARROW_ICON)
-                .size(px(16.))
+                .size(px(14.))
                 .text_color(rgb(p.muted_text))
                 .with_transformation(Transformation::rotate(radians(angle)));
             let value = totals
@@ -392,8 +377,8 @@ impl Render for Session {
                 .child(
                     div()
                         .font_weight(typography::EMPHASIS)
-                        .text_size(if compact { px(16.) } else { px(18.) })
-                        .line_height(px(28.))
+                        .text_size(if compact { px(15.) } else { px(16.) })
+                        .line_height(px(24.))
                         .child(value),
                 )
                 .when_some(speed, |block, speed| {
@@ -415,21 +400,21 @@ impl Render for Session {
             .bg(rgb(p.panel))
             .items_center()
             .h(if window.viewport_size().height < px(510.) {
-                px(78.)
+                px(68.)
             } else {
                 dimensions::METRICS
             })
             .child(time)
             .child(
                 div()
-                    .h(px(42.))
+                    .h(px(34.))
                     .w(dimensions::BORDER)
                     .bg(rgb(p.surface_border)),
             )
             .child(traffic(0, "Получено"))
             .child(
                 div()
-                    .h(px(42.))
+                    .h(px(34.))
                     .w(dimensions::BORDER)
                     .bg(rgb(p.surface_border)),
             )
@@ -442,11 +427,7 @@ fn metric_label(image: Svg, text: &'static str, compact: bool) -> Div {
         .flex()
         .items_center()
         .gap(space::ICON_GAP)
-        .text_size(if compact {
-            typography::CAPTION
-        } else {
-            typography::BODY
-        })
+        .text_size(typography::CAPTION)
         .text_color(rgb(palette::current().muted_text))
         .when(!compact, |row| row.child(image))
         .child(text)

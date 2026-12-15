@@ -37,8 +37,10 @@ pub fn run(login: bool) {
 enum Action {
     Import(String),
     Refresh,
+    RefreshSelected,
     Ping,
     PingServer(ServerTarget),
+    CheckServer(ServerTarget),
     Remove {
         revision: u64,
         subscription: usize,
@@ -342,6 +344,42 @@ impl State {
                 })
     }
 
+    fn can_check_server(&self, target: ServerTarget) -> bool {
+        self.can_edit()
+            && !self.pinging
+            && self.revision == target.revision
+            && self
+                .subscriptions
+                .get(target.subscription)
+                .and_then(|sub| sub.servers.get(target.row))
+                .is_some()
+    }
+
+    fn check_server(&self) -> Option<(ServerTarget, &ServerRow)> {
+        if !self.connection_pending()
+            && let Network::Online { selection, .. } = &self.network
+        {
+            for (subscription, sub) in self.subscriptions.iter().enumerate() {
+                if let Some((row, server)) = sub
+                    .servers
+                    .iter()
+                    .enumerate()
+                    .find(|(_, server)| server.selection == *selection)
+                {
+                    return Some((
+                        ServerTarget {
+                            revision: self.revision,
+                            subscription,
+                            row,
+                        },
+                        server,
+                    ));
+                }
+            }
+        }
+        self.selected_server()
+    }
+
     fn can_toggle(&self) -> bool {
         !self.closing
             && !self.resetting
@@ -624,6 +662,17 @@ impl State {
                 self.feedback = None;
                 Command::Refresh
             }
+            Action::RefreshSelected
+                if self.can_edit() && self.selected_subscription().is_some() =>
+            {
+                let (subscription, _) = self.selection?;
+                self.busy = true;
+                self.feedback = None;
+                Command::RefreshSelected {
+                    revision: self.revision,
+                    subscription,
+                }
+            }
             Action::PingServer(target) if self.can_ping_server(target) => {
                 self.pinging = true;
                 self.ping_target = Some(target);
@@ -636,6 +685,19 @@ impl State {
                     server.tcp_latency = TcpLatency::Unmeasured;
                 }
                 Command::PingServer(target)
+            }
+            Action::CheckServer(target) if self.can_check_server(target) => {
+                self.pinging = true;
+                self.ping_target = Some(target);
+                self.measured_at.remove(&target);
+                if let Some(server) = self
+                    .subscriptions
+                    .get_mut(target.subscription)
+                    .and_then(|sub| sub.servers.get_mut(target.row))
+                {
+                    server.tcp_latency = TcpLatency::Unmeasured;
+                }
+                Command::CheckServer(target)
             }
             Action::Ping if self.pinging => Command::CancelPing,
             Action::Ping if self.can_ping() => {
@@ -1543,6 +1605,37 @@ mod tests {
         state.handle(Action::Ping, &worker, true);
         assert!(state.checking(target));
         assert!(state.checking(ServerTarget { row: 0, ..target }));
+    }
+
+    #[test]
+    fn connection_check_always_uses_https_for_the_active_or_selected_server() {
+        let (worker, requests) = mpsc::channel();
+        let mut state = State {
+            subscriptions: vec![subscription(&["Один", "Два"])],
+            revision: 1,
+            selection: Some((0, 1)),
+            network: online("Один"),
+            ..State::default()
+        };
+        state.subscriptions[0].servers[0].tcp_latency = TcpLatency::Unsupported;
+        let active = ServerTarget {
+            revision: 1,
+            subscription: 0,
+            row: 0,
+        };
+        assert_eq!(state.check_server().unwrap().0, active);
+        assert!(state.can_check_server(active));
+        state.handle(Action::CheckServer(active), &worker, false);
+        assert!(matches!(
+            requests.try_recv(),
+            Ok(Command::CheckServer(target)) if target == active
+        ));
+        assert!(state.pinging && state.ping_target == Some(active));
+
+        state.network = Network::Offline;
+        state.pinging = false;
+        let selected = ServerTarget { row: 1, ..active };
+        assert_eq!(state.check_server().unwrap().0, selected);
     }
 
     #[test]

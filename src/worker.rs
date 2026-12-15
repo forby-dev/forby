@@ -47,9 +47,16 @@ pub struct ServerTarget {
 pub enum Command {
     Import(String),
     Refresh,
+    #[cfg(not(target_os = "android"))]
+    RefreshSelected {
+        revision: u64,
+        subscription: usize,
+    },
     Ping,
     #[cfg(not(target_os = "android"))]
     PingServer(ServerTarget),
+    #[cfg(not(target_os = "android"))]
+    CheckServer(ServerTarget),
     #[cfg(not(target_os = "android"))]
     CancelPing,
     #[cfg(not(target_os = "android"))]
@@ -312,7 +319,7 @@ struct Worker<F> {
     #[cfg(not(target_os = "android"))]
     real_ping: RealPing,
     #[cfg(not(target_os = "android"))]
-    single_ping: Option<ServerTarget>,
+    single_ping: Option<(ServerTarget, profiles::PingType)>,
     emit: F,
 }
 
@@ -347,7 +354,7 @@ impl<F: Fn(Event)> Worker<F> {
             }
             #[cfg(not(target_os = "android"))]
             if self.tcp_ping.cancel_on_route_change(self.tcp_ping_route()) {
-                if let Some(target) = self.single_ping.take() {
+                if let Some((target, _)) = self.single_ping.take() {
                     self.send(Event::ServerPinged {
                         target,
                         latency: TcpLatency::Unmeasured,
@@ -440,6 +447,11 @@ impl<F: Fn(Event)> Worker<F> {
                 })
             }
             Command::Refresh => self.refresh_all(),
+            #[cfg(not(target_os = "android"))]
+            Command::RefreshSelected {
+                revision,
+                subscription,
+            } => self.refresh_selected(revision, subscription),
             Command::ResetStatistics => {
                 let result = self.reset_statistics();
                 #[cfg(not(target_os = "android"))]
@@ -480,7 +492,12 @@ impl<F: Fn(Event)> Worker<F> {
             }
             #[cfg(not(target_os = "android"))]
             Command::PingServer(target) => {
-                self.start_server_ping(target);
+                self.start_server_ping(target, self.ping_type);
+                Ok(())
+            }
+            #[cfg(not(target_os = "android"))]
+            Command::CheckServer(target) => {
+                self.start_server_ping(target, profiles::PingType::HttpsGet);
                 Ok(())
             }
             #[cfg(not(target_os = "android"))]
@@ -489,7 +506,7 @@ impl<F: Fn(Event)> Worker<F> {
                 let single = self.single_ping.take();
                 let tcp = self.tcp_ping.cancel();
                 let https = self.real_ping.cancel();
-                if let Some(target) = single {
+                if let Some((target, _)) = single {
                     self.send(Event::ServerPinged {
                         target,
                         latency: TcpLatency::Unmeasured,
@@ -835,6 +852,31 @@ impl<F: Fn(Event)> Worker<F> {
         Ok((skipped, changed))
     }
 
+    #[cfg(not(target_os = "android"))]
+    fn refresh_selected(&mut self, revision: u64, subscription: usize) -> Result<()> {
+        ensure!(
+            revision == self.revision,
+            "Список подписок изменился. Повторите обновление"
+        );
+        let url = self
+            .store
+            .subscriptions()
+            .get(subscription)
+            .map(|sub| sub.url.clone())
+            .context("Выберите подписку")?;
+        self.send(Event::Busy(true));
+        let result = self.refresh_one(&url, false);
+        self.send(Event::Busy(false));
+        match &result {
+            Ok(_) => self.feedback("Подписка обновлена", false),
+            Err(_) => self.feedback(
+                "Не удалось обновить подписку. Проверьте доступ к сети.",
+                true,
+            ),
+        }
+        result.map(|_| ())
+    }
+
     fn refresh_all(&mut self) -> Result<()> {
         let urls: Vec<_> = self
             .store
@@ -1153,7 +1195,7 @@ impl<F: Fn(Event)> Worker<F> {
     }
 
     #[cfg(not(target_os = "android"))]
-    fn start_server_ping(&mut self, target: ServerTarget) {
+    fn start_server_ping(&mut self, target: ServerTarget, ping_type: profiles::PingType) {
         if target.revision != self.revision
             || self.single_ping.is_some()
             || self.tcp_ping.running()
@@ -1165,7 +1207,7 @@ impl<F: Fn(Event)> Worker<F> {
             });
             return;
         }
-        let started = match self.ping_type {
+        let started = match ping_type {
             profiles::PingType::Tcp => self.tcp_ping.start_target(
                 &self.store,
                 self.revision,
@@ -1178,7 +1220,7 @@ impl<F: Fn(Event)> Worker<F> {
             }
         };
         if started {
-            self.single_ping = Some(target);
+            self.single_ping = Some((target, ping_type));
         } else {
             self.send(Event::ServerPinged {
                 target,
@@ -1189,8 +1231,8 @@ impl<F: Fn(Event)> Worker<F> {
 
     #[cfg(not(target_os = "android"))]
     fn finished_ping(&mut self) {
-        if let Some(target) = self.single_ping.take() {
-            let latency = self.latency_for_target(target);
+        if let Some((target, ping_type)) = self.single_ping.take() {
+            let latency = self.latency_for_target(target, ping_type);
             self.send(Event::ServerPinged { target, latency });
         } else {
             self.publish_latencies();
@@ -1198,7 +1240,11 @@ impl<F: Fn(Event)> Worker<F> {
     }
 
     #[cfg(not(target_os = "android"))]
-    fn latency_for_target(&self, target: ServerTarget) -> TcpLatency {
+    fn latency_for_target(
+        &self,
+        target: ServerTarget,
+        ping_type: profiles::PingType,
+    ) -> TcpLatency {
         let Some(profile) = self
             .store
             .subscriptions()
@@ -1207,7 +1253,7 @@ impl<F: Fn(Event)> Worker<F> {
         else {
             return TcpLatency::Unmeasured;
         };
-        match self.ping_type {
+        match ping_type {
             profiles::PingType::Tcp => self.tcp_ping.latency(&profile.config),
             profiles::PingType::HttpsGet => self
                 .real_ping

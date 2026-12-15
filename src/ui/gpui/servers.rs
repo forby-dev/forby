@@ -187,15 +187,12 @@ impl Browser {
         let selected = state.selection == Some((subscription, row));
         let enabled = state.can_select();
 
-        let active = matches!(&state.network, worker::Network::Online { selection, .. }
-            if selection == &server.selection);
+        let p = palette::current();
         let pending = selected && state.connection_pending() && state.want_online;
         let marker = if pending {
-            Some("Ожидание")
-        } else if active {
-            Some("Активен")
+            Some(("Ожидание", p.pending))
         } else if selected && state.connection_error.is_some() {
-            Some("Ошибка")
+            Some(("Ошибка", p.error))
         } else {
             None
         };
@@ -215,13 +212,12 @@ impl Browser {
         let description = format!(
             "{hint}, {} {}",
             if selected { "выбран" } else { "" },
-            marker.unwrap_or_default()
+            marker.map_or("", |(label, _)| label)
         );
         let view = self.owner.downgrade();
         let context = self.table.clone();
         let table = self.table.clone();
         let events = owner.events.clone();
-        let p = palette::current();
         let selection = control(
             (
                 "entry",
@@ -268,39 +264,23 @@ impl Browser {
                                                 label.font_weight(typography::EMPHASIS)
                                             }),
                                     )
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .pl(px(30.))
-                                            .gap(space::ICON_GAP)
-                                            .text_size(typography::CAPTION)
-                                            .line_height(px(15.))
-                                            .text_color(rgb(p.muted_text))
-                                            .when_some(marker, |line, label| {
-                                                let color = if pending {
-                                                    p.pending
-                                                } else if active {
-                                                    p.online
-                                                } else {
-                                                    p.error
-                                                };
-                                                line.child(
+                                    .when_some(marker, |column, (label, color)| {
+                                        column.child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .pl(px(30.))
+                                                .text_size(typography::CAPTION)
+                                                .line_height(px(15.))
+                                                .child(
                                                     div()
                                                         .flex_shrink_0()
                                                         .font_weight(typography::EMPHASIS)
                                                         .text_color(rgb(color))
                                                         .child(label),
-                                                )
-                                                .child("·")
-                                            })
-                                            .child(
-                                                div()
-                                                    .min_w_0()
-                                                    .truncate()
-                                                    .child(protocol.to_uppercase()),
-                                            ),
-                                    ),
+                                                ),
+                                        )
+                                    }),
                             )
                             .when(selected, |slot| {
                                 slot.child(icon(CHECK_ICON).size(px(18.)).text_color(rgb(p.focus)))
