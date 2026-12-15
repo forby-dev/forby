@@ -218,9 +218,12 @@ fn open_preview(cx: &mut App) {
         }
     }
     if mode == "stale" {
-        state.tcp_started = Some(Instant::now() - Duration::from_secs(605));
         let (target, _) = state.selected_server().unwrap();
-        state.checks.insert(target, ServerCheck::Measured(183));
+        state.subscriptions[target.subscription].servers[target.row].tcp_latency =
+            TcpLatency::Measured(183);
+        state
+            .measured_at
+            .insert(target, Instant::now() - Duration::from_secs(605));
     }
     let view = cx.new(|cx| Forby {
         controls: shell::Controls::new(cx),
@@ -274,7 +277,7 @@ fn open_preview(cx: &mut App) {
                     | Action::DismissFeedback
                     | Action::SelectRow { .. }
                     | Action::SetMode { .. }
-                    | Action::CheckServer(_)
+                    | Action::PingServer(_)
                     | Action::Ping
                     | Action::Toggle
             ) {
@@ -322,7 +325,7 @@ fn run_updates(view: &Entity<Forby>, cx: &mut App) {
         bounds: WindowBounds::default(),
     };
     let (target, _) = view.read(cx).state.selected_server().unwrap();
-    desktop.dispatch(Action::CheckServer(target), cx);
+    desktop.dispatch(Action::PingServer(target), cx);
     desktop.dispatch(Action::Worker(Event::TcpPingStarted), cx);
     cx.spawn(async move |cx| {
         let mut results = Vec::new();
@@ -342,15 +345,6 @@ fn run_updates(view: &Entity<Forby>, cx: &mut App) {
                     }),
                     cx,
                 );
-                if row == 7 {
-                    desktop.dispatch(
-                        Action::Worker(Event::ServerChecked {
-                            target,
-                            latency: Some(152),
-                        }),
-                        cx,
-                    );
-                }
             });
         }
         cx.update(|cx| {
@@ -361,12 +355,23 @@ fn run_updates(view: &Entity<Forby>, cx: &mut App) {
                 }),
                 cx,
             );
+            desktop.dispatch(
+                Action::Worker(Event::ServerPinged {
+                    target,
+                    latency: TcpLatency::Measured(152),
+                }),
+                cx,
+            );
             let state = &desktop.view.read(cx).state;
             assert_eq!(
                 state.subscriptions[0].servers[2].tcp_latency,
-                TcpLatency::Measured(32)
+                TcpLatency::Measured(152)
             );
-            assert_eq!(state.checks[&target], ServerCheck::Measured(152));
+            assert_eq!(
+                state.subscriptions[0].servers[0].tcp_latency,
+                TcpLatency::Measured(30)
+            );
+            assert!(!state.pinging);
         });
     })
     .detach();
@@ -530,7 +535,11 @@ async fn check_navigation(view: &Entity<Forby>, window: AnyWindowHandle, cx: &mu
     press(window, "enter", cx).await;
     view.read_with(cx, |ui, _| {
         let target = ui.state.selected_server().unwrap().0;
-        assert_eq!(ui.state.checks.get(&target), Some(&ServerCheck::Pending));
+        assert_eq!(
+            ui.state.subscriptions[target.subscription].servers[target.row].tcp_latency,
+            TcpLatency::Unmeasured
+        );
+        assert!(ui.state.pinging);
     });
     let answer = window
         .update(cx, |_, window, cx| {

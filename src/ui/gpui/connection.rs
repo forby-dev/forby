@@ -115,19 +115,12 @@ impl Forby {
         if let Some((target, server)) = state.selected_server()
             && (!state.target_differs() || state.connection_pending())
         {
-            let (latency, _) = latency_label(state, server.tcp_latency, false);
-            let (https, color) = https_label(state, target);
-            let known = state.checks.contains_key(&target);
-            let label = if known {
-                format!("HTTPS  {https}")
+            let (latency, _) = latency_label(state, target, server.tcp_latency, false);
+            let label = format!("Проверить {}", state.ping_type.label());
+            let hint = if latency.ends_with('*') {
+                "Проверить этот сервер. * Результату больше 10 минут"
             } else {
-                "Проверить HTTPS".into()
-            };
-            let stale = latency.ends_with('*') || https.ends_with('*');
-            let hint = if stale {
-                "Проверить по HTTPS. * Результату больше 10 минут"
-            } else {
-                "Проверить доступность сервера по HTTPS"
+                "Проверить этот сервер"
             };
             checks = checks
                 .child(divider())
@@ -138,26 +131,22 @@ impl Forby {
                 )
                 .child(divider())
                 .child(control(
-                    "check-selected",
-                    state.can_check(target),
+                    "ping-selected",
+                    state.can_ping_server(target),
                     Kind::Quiet,
                     |b| {
                         b.px(space::MD)
                             .flex_shrink_0()
                             .tooltip(control::hint(hint))
-                            .accessibility_label(format!("Проверить по HTTPS, {name}, {https}"))
+                            .accessibility_label(format!("{label}, {name}, {latency}"))
                             .child(
                                 icon(REFRESH_ICON)
                                     .size(px(14.))
                                     .text_color(rgb(p.muted_text)),
                             )
-                            .child(
-                                div()
-                                    .text_color(rgb(if known { color } else { p.muted_text }))
-                                    .child(label),
-                            )
+                            .child(div().text_color(rgb(p.muted_text)).child(label))
                             .on_click(cx.listener(move |this, _, _, _| {
-                                let _ = this.events.try_send(Action::CheckServer(target));
+                                let _ = this.events.try_send(Action::PingServer(target));
                             }))
                     },
                 ));

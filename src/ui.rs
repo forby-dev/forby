@@ -319,15 +319,19 @@ impl State {
             }
     }
 
-    fn can_check(&self, target: ServerTarget) -> bool {
+    fn can_ping_server(&self, target: ServerTarget) -> bool {
         self.can_edit()
+            && !self.pinging
             && self.revision == target.revision
             && self.list() == Some(List::Servers(target.subscription))
             && self
                 .subscriptions
                 .get(target.subscription)
-                .is_some_and(|sub| target.row < sub.servers.len())
-            && self.checks.get(&target) != Some(&ServerCheck::Pending)
+                .and_then(|sub| sub.servers.get(target.row))
+                .is_some_and(|server| {
+                    self.ping_type == crate::profiles::PingType::HttpsGet
+                        || server.tcp_latency != TcpLatency::Unsupported
+                })
     }
 
     fn can_toggle(&self) -> bool {
@@ -611,10 +615,17 @@ impl State {
                 self.feedback = None;
                 Command::Refresh
             }
-            Action::CheckServer(target) if self.can_check(target) => {
-                self.checked_at.remove(&target);
-                self.checks.insert(target, ServerCheck::Pending);
-                Command::CheckServer(target)
+            Action::PingServer(target) if self.can_ping_server(target) => {
+                self.pinging = true;
+                self.measured_at.remove(&target);
+                if let Some(server) = self
+                    .subscriptions
+                    .get_mut(target.subscription)
+                    .and_then(|sub| sub.servers.get_mut(target.row))
+                {
+                    server.tcp_latency = TcpLatency::Unmeasured;
+                }
+                Command::PingServer(target)
             }
             Action::Ping if self.pinging => Command::CancelPing,
             Action::Ping if self.can_ping() => {
@@ -691,8 +702,7 @@ impl State {
         self.resetting = false;
         self.busy = false;
         self.pinging = false;
-        self.checks.clear();
-        self.checked_at.clear();
+        self.measured_at.clear();
         self.connection_request = None;
         self.want_online = false;
         self.connection_error = None;
@@ -708,8 +718,7 @@ impl State {
                 selected,
             } => {
                 self.revision = revision;
-                self.checks.clear();
-                self.checked_at.clear();
+                self.measured_at.clear();
                 self.selection = self.pending_selection_in(&subscriptions).or(selected);
                 self.subscriptions = subscriptions;
                 if self.selection.is_none() && !self.want_online {
@@ -739,7 +748,7 @@ impl State {
                 if self.ping_type != ping_type {
                     self.ping_type = ping_type;
                     self.pinging = false;
-                    self.tcp_started = None;
+                    self.measured_at.clear();
                     for server in self
                         .subscriptions
                         .iter_mut()
@@ -754,7 +763,7 @@ impl State {
             Event::ResetFinished(error) => {
                 self.resetting = false;
                 self.page = Page::Connection;
-                self.tcp_started = None;
+                self.measured_at.clear();
                 self.feedback = None;
                 if let Some(message) = error {
                     return Some(Effect::Alert(message));
@@ -764,17 +773,21 @@ impl State {
                     return self.set_autostart(false);
                 }
             }
-            Event::ServerChecked { target, latency } => {
+            Event::ServerPinged { target, latency } => {
+                self.pinging = false;
                 if target.revision == self.revision
-                    && let Some(check) = self.checks.get_mut(&target)
+                    && let Some(server) = self
+                        .subscriptions
+                        .get_mut(target.subscription)
+                        .and_then(|sub| sub.servers.get_mut(target.row))
                 {
-                    self.checked_at.insert(target, Instant::now());
-                    *check = latency.map_or(ServerCheck::Failed, ServerCheck::Measured);
+                    server.tcp_latency = latency;
+                    self.measured_at.insert(target, Instant::now());
                 }
             }
             Event::TcpPingStarted => {
-                self.tcp_started = Some(Instant::now());
                 self.pinging = true;
+                self.measured_at.clear();
                 // HTTPS results belong to a profile revision, independently of TCP runs.
                 for server in self
                     .subscriptions
@@ -802,6 +815,14 @@ impl State {
                         .and_then(|sub| sub.servers.get_mut(row))
                 {
                     server.tcp_latency = latency;
+                    self.measured_at.insert(
+                        ServerTarget {
+                            revision,
+                            subscription,
+                            row,
+                        },
+                        Instant::now(),
+                    );
                 }
             }
             Event::TcpPingFinished {
@@ -817,6 +838,21 @@ impl State {
                         .zip(latencies)
                     {
                         server.tcp_latency = latency;
+                    }
+                    self.measured_at.clear();
+                    let now = Instant::now();
+                    let revision = self.revision;
+                    for (subscription, sub) in self.subscriptions.iter().enumerate() {
+                        for row in 0..sub.servers.len() {
+                            self.measured_at.insert(
+                                ServerTarget {
+                                    revision,
+                                    subscription,
+                                    row,
+                                },
+                                now,
+                            );
+                        }
                     }
                 }
             }
@@ -1351,7 +1387,7 @@ mod tests {
     }
 
     #[test]
-    fn server_check_is_independent_of_selection_and_tcp_ping() {
+    fn server_ping_uses_selected_type_and_updates_only_the_target_row() {
         let (worker, requests) = mpsc::channel();
         let mut state = State {
             subscriptions: vec![subscription(&["Один"]), subscription(&["Два", "Три"])],
@@ -1366,21 +1402,39 @@ mod tests {
             subscription: 1,
             row: 1,
         };
-        state.subscriptions[1].servers[1].tcp_latency = TcpLatency::Unsupported;
-        state.handle(Action::CheckServer(target), &worker, true);
-        state.handle(Action::CheckServer(target), &worker, true);
-        assert!(matches!(requests.try_recv(), Ok(Command::CheckServer(t)) if t == target));
+        state.subscriptions[1].servers[1].tcp_latency = TcpLatency::Measured(40);
+        state.handle(Action::PingServer(target), &worker, true);
+        state.handle(Action::PingServer(target), &worker, true);
+        assert!(matches!(requests.try_recv(), Ok(Command::PingServer(t)) if t == target));
         assert!(requests.try_recv().is_err());
         assert_eq!(state.selection, Some((1, 0)));
         assert!(state.want_online && !state.connection_pending());
-        state.apply(Event::TcpPingStarted, &worker);
-        assert_eq!(state.checks[&target], ServerCheck::Pending);
+        assert!(state.pinging);
+        assert_eq!(
+            state.subscriptions[1].servers[1].tcp_latency,
+            TcpLatency::Unmeasured
+        );
         state.apply(
-            Event::ServerChecked {
+            Event::ServerPinged {
                 target,
-                latency: Some(87),
+                latency: TcpLatency::Measured(87),
             },
             &worker,
+        );
+        assert!(!state.pinging);
+        assert_eq!(
+            state.subscriptions[1].servers[1].tcp_latency,
+            TcpLatency::Measured(87)
+        );
+        assert_eq!(
+            state.subscriptions[1].servers[0].tcp_latency,
+            TcpLatency::Unmeasured
+        );
+        assert!(state.can_ping_server(target));
+        state.apply(Event::TcpPingStarted, &worker);
+        assert_eq!(
+            state.subscriptions[1].servers[1].tcp_latency,
+            TcpLatency::Unmeasured
         );
         state.apply(
             Event::TcpPingFinished {
@@ -1389,28 +1443,38 @@ mod tests {
             },
             &worker,
         );
-        assert_eq!(state.checks.len(), 1);
-        assert_eq!(state.checks[&target], ServerCheck::Measured(87));
-        assert!(state.can_check(target));
-        state.handle(Action::CheckServer(target), &worker, true);
-        state.apply(
-            Event::ServerChecked {
-                target,
-                latency: None,
-            },
-            &worker,
-        );
-        assert_eq!(state.checks[&target], ServerCheck::Failed);
-        state.apply(Event::TcpPingStarted, &worker);
-        assert_eq!(state.checks[&target], ServerCheck::Failed);
         assert_eq!(
             state.subscriptions[1].servers[1].tcp_latency,
-            TcpLatency::Unmeasured
+            TcpLatency::Measured(5)
         );
     }
 
     #[test]
-    fn refreshed_rows_ignore_old_server_checks_and_menu_actions() {
+    fn tcp_unsupported_server_can_only_be_pinged_over_https() {
+        let (worker, requests) = mpsc::channel();
+        let mut state = State {
+            subscriptions: vec![subscription(&["Первый"])],
+            revision: 1,
+            selection: Some((0, 0)),
+            ..State::default()
+        };
+        let target = ServerTarget {
+            revision: 1,
+            subscription: 0,
+            row: 0,
+        };
+        state.subscriptions[0].servers[0].tcp_latency = TcpLatency::Unsupported;
+        assert!(!state.can_ping_server(target));
+        state.handle(Action::PingServer(target), &worker, true);
+        assert!(requests.try_recv().is_err());
+        state.ping_type = crate::profiles::PingType::HttpsGet;
+        assert!(state.can_ping_server(target));
+        state.handle(Action::PingServer(target), &worker, true);
+        assert!(matches!(requests.try_recv(), Ok(Command::PingServer(t)) if t == target));
+    }
+
+    #[test]
+    fn refreshed_rows_ignore_old_server_pings_and_menu_actions() {
         let (worker, requests) = mpsc::channel();
         let mut state = State {
             subscriptions: vec![subscription(&["Один"])],
@@ -1423,8 +1487,8 @@ mod tests {
             subscription: 0,
             row: 0,
         };
-        state.handle(Action::CheckServer(target), &worker, true);
-        assert!(matches!(requests.try_recv(), Ok(Command::CheckServer(_))));
+        state.handle(Action::PingServer(target), &worker, true);
+        assert!(matches!(requests.try_recv(), Ok(Command::PingServer(_))));
         state.apply(
             Event::Subscriptions {
                 revision: 2,
@@ -1434,14 +1498,15 @@ mod tests {
             &worker,
         );
         state.apply(
-            Event::ServerChecked {
+            Event::ServerPinged {
                 target,
-                latency: Some(10),
+                latency: TcpLatency::Measured(10),
             },
             &worker,
         );
-        state.handle(Action::CheckServer(target), &worker, true);
-        assert!(state.checks.is_empty());
+        state.handle(Action::PingServer(target), &worker, true);
+        assert!(state.measured_at.is_empty());
+        assert!(!state.pinging);
         assert!(requests.try_recv().is_err());
     }
 
@@ -1510,7 +1575,7 @@ mod tests {
     }
 
     #[test]
-    fn switching_ping_type_clears_only_ping_results_and_keeps_manual_checks() {
+    fn switching_ping_type_clears_latencies_and_stops_the_running_ping() {
         let (worker, _requests) = mpsc::channel();
         let mut state = State {
             subscriptions: vec![subscription(&["Первый"])],
@@ -1523,20 +1588,18 @@ mod tests {
             row: 0,
         };
         state.subscriptions[0].servers[0].tcp_latency = TcpLatency::Measured(40);
-        state.checks.insert(target, ServerCheck::Measured(90));
-        state.tcp_started = Some(Instant::now());
+        state.measured_at.insert(target, Instant::now());
         state.pinging = true;
         state.apply(
             Event::PingType(crate::profiles::PingType::HttpsGet),
             &worker,
         );
         assert!(state.ping_type == crate::profiles::PingType::HttpsGet);
-        assert!(!state.pinging && state.tcp_started.is_none());
+        assert!(!state.pinging && state.measured_at.is_empty());
         assert_eq!(
             state.subscriptions[0].servers[0].tcp_latency,
             TcpLatency::Unmeasured
         );
-        assert_eq!(state.checks[&target], ServerCheck::Measured(90));
         state.subscriptions[0].servers[0].tcp_latency = TcpLatency::Unsupported;
         state.apply(Event::TcpPingStarted, &worker);
         assert_eq!(

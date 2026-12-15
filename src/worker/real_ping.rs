@@ -143,6 +143,7 @@ impl RealPing {
             .and_then(|sub| sub.geodata.as_ref())
             .and_then(|pack| pack.path(&cache).ok());
         let key = store.profile_selection(target.subscription, profile);
+        let row_key = key.clone();
         let job = PingJob::start(
             vec![Target {
                 key: key.clone(),
@@ -160,10 +161,7 @@ impl RealPing {
         self.active = Some(ActivePing {
             revision,
             keys: vec![key],
-            rows: VecDeque::from([(target.subscription, target.row, store.profile_selection(
-                target.subscription,
-                profile,
-            ))]),
+            rows: VecDeque::from([(target.subscription, target.row, row_key)]),
             job,
             measured: HashMap::new(),
             reveal_at: Instant::now(),

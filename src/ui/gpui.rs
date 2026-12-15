@@ -31,8 +31,8 @@ mod toolbar;
 
 use self::theme::{dimensions, radius, space, typography};
 use super::{
-    Action, Effect, List, MODES, Page, ServerCheck, ServerTarget, State, TITLE, Tray, make_tray,
-    palette, subscription_expiry, subscription_traffic,
+    Action, Effect, List, MODES, Page, ServerTarget, State, TITLE, Tray, make_tray, palette,
+    subscription_expiry, subscription_traffic,
 };
 #[cfg(not(windows))]
 use crate::profiles::Store;
@@ -188,9 +188,7 @@ fn watch_measurements(view: &Entity<Forby>, cx: &mut App) {
                         last.saturating_duration_since(*at) < super::MEASUREMENT_AGE
                             && now.saturating_duration_since(*at) >= super::MEASUREMENT_AGE
                     };
-                    if view.state.tcp_started.as_ref().is_some_and(expired)
-                        || view.state.checked_at.values().any(expired)
-                    {
+                    if view.state.measured_at.values().any(expired) {
                         cx.notify();
                     }
                 })
@@ -540,29 +538,13 @@ fn import_clipboard(cx: &mut App) -> Action {
     )
 }
 
-fn https_label(state: &State, target: ServerTarget) -> (String, u32) {
-    let check = state.checks.get(&target).copied();
-    if state.stale(state.checked_at.get(&target).copied()) {
-        match check {
-            Some(ServerCheck::Measured(ms)) => {
-                return (format!("{ms} мс*"), palette::current().muted_text);
-            }
-            Some(ServerCheck::Failed) => {
-                return ("Нет ответа*".into(), palette::current().muted_text);
-            }
-            _ => {}
-        }
-    }
-    match check {
-        Some(ServerCheck::Pending) => ("Проверка…".into(), palette::current().pending),
-        Some(ServerCheck::Measured(ms)) => (format!("{ms} мс"), palette::current().online),
-        Some(ServerCheck::Failed) => ("Нет ответа".into(), palette::current().error),
-        None => ("—".into(), palette::current().disabled_text),
-    }
-}
-
-fn latency_label(state: &State, latency: TcpLatency, selected: bool) -> (String, u32) {
-    if state.stale(state.tcp_started) {
+fn latency_label(
+    state: &State,
+    target: ServerTarget,
+    latency: TcpLatency,
+    selected: bool,
+) -> (String, u32) {
+    if state.stale(state.measured_at.get(&target).copied()) {
         match latency {
             TcpLatency::Measured(ms) => {
                 return (format!("{ms} мс*"), palette::current().muted_text);
@@ -622,9 +604,7 @@ fn report_error(message: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        Instant, ServerCheck, ServerTarget, State, TcpLatency, https_label, latency_label, profiles,
-    };
+    use super::{Instant, ServerTarget, State, TcpLatency, latency_label, profiles};
 
     #[test]
     fn measurement_labels_distinguish_unknown_unsupported_pending_failed_and_stale() {
@@ -634,34 +614,40 @@ mod tests {
             row: 0,
         };
         let mut state = State::default();
-        assert_eq!(latency_label(&state, TcpLatency::Unmeasured, false).0, "—");
-        assert_eq!(https_label(&state, target).0, "—");
+        assert_eq!(
+            latency_label(&state, target, TcpLatency::Unmeasured, false).0,
+            "—"
+        );
         state.pinging = true;
         assert_eq!(
-            latency_label(&state, TcpLatency::Unmeasured, true).0,
+            latency_label(&state, target, TcpLatency::Unmeasured, true).0,
             "Проверка…"
         );
         assert_eq!(
-            latency_label(&state, TcpLatency::Unsupported, true).0,
+            latency_label(&state, target, TcpLatency::Unsupported, true).0,
             "Нет TCP"
         );
         state.ping_type = profiles::PingType::HttpsGet;
-        assert_eq!(latency_label(&state, TcpLatency::Unsupported, true).0, "—");
-        state.ping_type = profiles::PingType::Tcp;
-        state.checks.insert(target, ServerCheck::Pending);
-        assert_eq!(https_label(&state, target).0, "Проверка…");
-        state.pinging = false;
-        state.checks.insert(target, ServerCheck::Failed);
-        assert_eq!(https_label(&state, target).0, "Нет ответа");
-        let then = Instant::now() - super::super::MEASUREMENT_AGE;
-        state.tcp_started = Some(then);
-        state.checks.insert(target, ServerCheck::Measured(183));
         assert_eq!(
-            latency_label(&state, TcpLatency::Measured(44), true).0,
+            latency_label(&state, target, TcpLatency::Unsupported, true).0,
+            "—"
+        );
+        state.ping_type = profiles::PingType::Tcp;
+        state.pinging = false;
+        let then = Instant::now() - super::super::MEASUREMENT_AGE;
+        state.measured_at.insert(target, then);
+        assert_eq!(
+            latency_label(&state, target, TcpLatency::Measured(44), true).0,
             "44 мс*"
         );
-        assert_eq!(https_label(&state, target).0, "183 мс");
-        state.checked_at.insert(target, then);
-        assert_eq!(https_label(&state, target).0, "183 мс*");
+        assert_eq!(
+            latency_label(&state, target, TcpLatency::Unreachable, false).0,
+            "Нет ответа*"
+        );
+        state.measured_at.remove(&target);
+        assert_eq!(
+            latency_label(&state, target, TcpLatency::Unreachable, false).0,
+            "Нет ответа"
+        );
     }
 }

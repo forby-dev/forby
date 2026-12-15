@@ -199,16 +199,13 @@ impl Browser {
         } else {
             None
         };
-        let (latency, tint) = latency_label(state, server.tcp_latency, selected);
+        let (latency, tint) = latency_label(state, target, server.tcp_latency, selected);
         let protocol = &server.outbound;
-        let stale = latency.ends_with('*') || state.stale(state.checked_at.get(&target).copied());
+        let stale = latency.ends_with('*');
         let mut hint = format!(
             "{name} · {protocol}\n{}: {latency}",
             state.ping_type.label()
         );
-        if state.checks.contains_key(&target) {
-            hint.push_str(&format!(" · HTTPS: {}", https_label(state, target).0));
-        }
         if stale {
             hint.push_str("\n* Результату больше 10 минут");
         }
@@ -658,9 +655,10 @@ fn check_button(
     focus: &FocusHandle,
     enabled: bool,
     target: ServerTarget,
+    label: String,
 ) -> control::Control {
     let events = events.clone();
-    control("check-server", enabled, Kind::Menu, |button| {
+    control("ping-server", enabled, Kind::Menu, |button| {
         button
             .track_focus(focus)
             .justify_start()
@@ -670,10 +668,10 @@ fn check_button(
             } else {
                 palette::current().muted_text
             })))
-            .child("Проверить по HTTPS")
+            .child(label)
             .on_click(cx.listener(move |popover, _, window, cx| {
                 popover.dismiss(window, cx);
-                let _ = events.try_send(Action::CheckServer(target));
+                let _ = events.try_send(Action::PingServer(target));
             }))
     })
 }
@@ -686,14 +684,13 @@ impl Forby {
         anchor: Anchor,
     ) -> Popover {
         let events = self.events.clone();
-        let enabled = self.state.can_check(target);
-        let name = self.state.subscriptions[target.subscription].servers[target.row]
-            .name
-            .clone();
-        let protocol = self.state.subscriptions[target.subscription].servers[target.row]
-            .outbound
-            .clone();
-        let (https, tint) = https_label(&self.state, target);
+        let enabled = self.state.can_ping_server(target);
+        let server = &self.state.subscriptions[target.subscription].servers[target.row];
+        let name = server.name.clone();
+        let protocol = server.outbound.clone();
+        let (latency, tint) = latency_label(&self.state, target, server.tcp_latency, false);
+        let ping_type = self.state.ping_type;
+        let label = format!("Проверить {}", ping_type.label());
         let focus = self.controls.server_check.clone();
         // The popover owns focus and dismissal. Its trigger is a point in window coordinates.
         Popover::new("server-menu")
@@ -733,16 +730,16 @@ impl Forby {
                                 .px(space::MD)
                                 .py(space::MD)
                                 .justify_between()
-                                .child("HTTPS")
+                                .child(ping_type.label())
                                 .child(
                                     div()
                                         .font_family(typography::MONO)
                                         .text_color(rgb(tint))
-                                        .child(https),
+                                        .child(latency),
                                 ),
                         )
                         .child(menu_separator())
-                        .child(check_button(&events, cx, &focus, enabled, target)),
+                        .child(check_button(&events, cx, &focus, enabled, target, label)),
                 )
             })
     }

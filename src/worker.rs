@@ -647,14 +647,12 @@ impl<F: Fn(Event)> Worker<F> {
             .unwrap_or(3600);
         let until_refresh = Duration::from_secs(until_refresh.min(3600));
         #[cfg(not(target_os = "android"))]
-        let until_refresh = if self.tcp_ping.running()
-            || self.real_ping.running()
-            || self.single_ping.is_some()
-        {
-            until_refresh.min(Duration::from_millis(25))
-        } else {
-            until_refresh
-        };
+        let until_refresh =
+            if self.tcp_ping.running() || self.real_ping.running() || self.single_ping.is_some() {
+                until_refresh.min(Duration::from_millis(25))
+            } else {
+                until_refresh
+            };
         if self.session.is_some() {
             until_refresh.min(Duration::from_millis(750))
         } else if self.statistics.write_failed {
@@ -1147,7 +1145,8 @@ impl<F: Fn(Event)> Worker<F> {
                 self.tcp_ping_route(),
             ),
             profiles::PingType::HttpsGet => {
-                self.real_ping.start_target(&self.store, self.revision, target)
+                self.real_ping
+                    .start_target(&self.store, self.revision, target)
             }
         };
         if started {
