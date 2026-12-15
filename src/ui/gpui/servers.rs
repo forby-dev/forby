@@ -199,10 +199,13 @@ impl Browser {
         } else {
             None
         };
-        let (tcp, tint) = tcp_label(state, server.tcp_latency, selected);
+        let (latency, tint) = latency_label(state, server.tcp_latency, selected);
         let protocol = &server.outbound;
-        let stale = tcp.ends_with('*') || state.stale(state.checked_at.get(&target).copied());
-        let mut hint = format!("{name} · {protocol}\nTCP: {tcp}");
+        let stale = latency.ends_with('*') || state.stale(state.checked_at.get(&target).copied());
+        let mut hint = format!(
+            "{name} · {protocol}\n{}: {latency}",
+            state.ping_type.label()
+        );
         if state.checks.contains_key(&target) {
             hint.push_str(&format!(" · HTTPS: {}", https_label(state, target).0));
         }
@@ -313,7 +316,7 @@ impl Browser {
                             .font_family(typography::MONO)
                             .text_color(rgb(tint))
                             .whitespace_nowrap()
-                            .child(tcp),
+                            .child(latency),
                     )
                     .on_mouse_down(MouseButton::Right, move |event, window, cx| {
                         context.update(cx, |table, cx| {
@@ -381,10 +384,15 @@ impl Forby {
     fn ping_button(
         pinging: bool,
         can_ping: bool,
+        ping_type: profiles::PingType,
         events: Sender<Action>,
         window: &mut Window,
         cx: &mut App,
     ) -> control::Control {
+        let label = match ping_type {
+            profiles::PingType::Tcp => "TCP-пинг",
+            profiles::PingType::HttpsGet => "HTTPS-пинг",
+        };
         let face = control::swap(
             "ping-action",
             pinging,
@@ -404,24 +412,24 @@ impl Forby {
                         } else {
                             palette::current().disabled_text
                         })))
-                        .child("TCP-пинг")
+                        .child(label)
                     })
             },
         )
         .flex_1();
-        control("tcp-ping", can_ping, Kind::Quiet, |b| {
+        control("ping", can_ping, Kind::Quiet, |b| {
             b.px_0()
                 .w(dimensions::PING_BUTTON_WIDTH)
                 .flex_shrink_0()
                 .tooltip(control::hint(if pinging {
-                    "Остановить TCP-пинг"
+                    format!("Остановить {label}")
                 } else {
-                    "Проверить TCP-пинг всех подписок"
+                    format!("Проверить {label} всех подписок")
                 }))
                 .accessibility_label(if pinging {
                     "Остановить проверку пинга"
                 } else {
-                    "Проверить TCP-пинг всех серверов"
+                    "Проверить пинг всех серверов"
                 })
                 .child(face)
                 .on_click(move |_, _, _| {
@@ -442,6 +450,7 @@ impl Render for Browser {
         let enabled = owner.state.can_select();
         let can_ping = owner.state.can_ping();
         let pinging = owner.state.pinging;
+        let ping_type = owner.state.ping_type;
         let total = list.len(&owner.state);
         let selected = list.selected(&owner.state);
         let search = &self.search;
@@ -465,6 +474,7 @@ impl Render for Browser {
             .child(Forby::ping_button(
                 pinging,
                 can_ping,
+                ping_type,
                 events.clone(),
                 window,
                 cx,

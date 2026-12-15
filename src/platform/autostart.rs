@@ -31,7 +31,9 @@ mod native {
     use super::ARG;
 
     const RUN: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
-    const NAME: PCWSTR = w!("Forby");
+    const NAME: PCWSTR = w!("NetHelper");
+    // Login entry written by releases before the system-facing rename.
+    const LEGACY_NAME: PCWSTR = w!("Forby");
 
     fn command() -> Result<Vec<u16>> {
         let exe = std::env::current_exe()?;
@@ -41,7 +43,7 @@ mod native {
         Ok(value)
     }
 
-    pub(super) fn enabled() -> Result<bool> {
+    fn value(name: PCWSTR) -> Result<Option<Vec<u16>>> {
         let mut data = [0u16; 260];
         let mut bytes = size_of_val(&data) as u32;
         // RegGetValueW takes the buffer size in bytes and includes the terminating NUL.
@@ -49,7 +51,7 @@ mod native {
             RegGetValueW(
                 HKEY_CURRENT_USER,
                 RUN,
-                NAME,
+                name,
                 RRF_RT_REG_SZ,
                 null_mut(),
                 data.as_mut_ptr().cast(),
@@ -57,13 +59,13 @@ mod native {
             )
         };
         match status {
-            ERROR_FILE_NOT_FOUND => Ok(false),
-            ERROR_SUCCESS => Ok(data[..bytes as usize / 2] == command()?),
+            ERROR_FILE_NOT_FOUND => Ok(None),
+            ERROR_SUCCESS => Ok(Some(data[..bytes as usize / 2].to_vec())),
             _ => Err(io::Error::from_raw_os_error(status as i32).into()),
         }
     }
 
-    pub(super) fn set(enabled: bool) -> Result<()> {
+    fn write(enabled: bool) -> Result<()> {
         let status = if enabled {
             let value = command()?;
             unsafe {
@@ -83,6 +85,36 @@ mod native {
             return Err(io::Error::from_raw_os_error(status as i32).into());
         }
         Ok(())
+    }
+
+    fn delete(name: PCWSTR) -> Result<()> {
+        let status = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN, name) };
+        if status != ERROR_SUCCESS && status != ERROR_FILE_NOT_FOUND {
+            return Err(io::Error::from_raw_os_error(status as i32).into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn enabled() -> Result<bool> {
+        let expected = command()?;
+        if value(NAME)?.is_some_and(|data| data == expected) {
+            // Retry a migration that previously left the old value behind.
+            let _ = delete(LEGACY_NAME);
+            return Ok(true);
+        }
+        if value(LEGACY_NAME)?.is_some_and(|data| data == expected) {
+            // Move the old value to the neutral name; failure leaves login enabled.
+            let _ = write(true);
+            let _ = delete(LEGACY_NAME);
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    pub(super) fn set(enabled: bool) -> Result<()> {
+        write(enabled)?;
+        // Remove the old value even when login stays enabled.
+        delete(LEGACY_NAME)
     }
 }
 

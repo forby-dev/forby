@@ -30,7 +30,7 @@ pub struct Profile {
     pub config: Value,
 }
 
-#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq, Hash)]
 pub(crate) struct ProfileSelection {
     subscription: [u8; 32],
     name: String,
@@ -217,6 +217,26 @@ pub(crate) enum Appearance {
     Dark,
 }
 
+// TCP opens a socket to the server, HTTPS GET measures a real request through it.
+#[cfg(not(target_os = "android"))]
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum PingType {
+    #[default]
+    Tcp,
+    HttpsGet,
+}
+
+#[cfg(not(target_os = "android"))]
+impl PingType {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Tcp => "TCP",
+            Self::HttpsGet => "HTTPS GET",
+        }
+    }
+}
+
 pub struct Store {
     pub directory: PathBuf,
     data: Data,
@@ -372,6 +392,20 @@ impl Store {
     }
 
     #[cfg(not(target_os = "android"))]
+    pub(crate) fn ping_type(&self) -> PingType {
+        fs::read(self.directory.join("ping-type.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()
+    }
+
+    #[cfg(not(target_os = "android"))]
+    pub(crate) fn save_ping_type(&self, ping_type: PingType) -> Result<()> {
+        write_json(&self.directory.join("ping-type.json"), &ping_type)
+            .context("Не удалось сохранить тип пинга")
+    }
+
+    #[cfg(not(target_os = "android"))]
     pub(crate) fn reset(&mut self) -> Result<()> {
         // Keep the device identity and the live instance lock.
         let packs: Vec<_> = self
@@ -388,6 +422,7 @@ impl Store {
             "selection.json",
             "mode.json",
             "startup-ping.json",
+            "ping-type.json",
             "appearance.json",
         ] {
             if let Err(error) = fs::remove_file(self.directory.join(name))

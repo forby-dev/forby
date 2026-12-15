@@ -47,7 +47,7 @@ pub mod dimensions {
     pub const ROW_HEIGHT: Pixels = px(52.);
     pub const PRIMARY_HEIGHT: Pixels = px(56.);
     pub const PRIMARY_WIDTH: Pixels = px(284.);
-    pub const PING_BUTTON_WIDTH: Pixels = px(96.);
+    pub const PING_BUTTON_WIDTH: Pixels = px(112.);
     pub const ICON: Pixels = px(18.);
     pub const MENU_ICON: Pixels = px(15.);
     pub const POWER_ICON: Pixels = px(20.);

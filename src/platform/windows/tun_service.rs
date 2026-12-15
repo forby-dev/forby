@@ -45,7 +45,10 @@ use windows_sys::{
 use super::wide;
 use crate::connection;
 
-const NAME: &str = "ForbyTun";
+const NAME: &str = "NetHelper";
+const DISPLAY_NAME: &str = "Network Helper";
+// Registered by releases before the system-facing rename.
+const LEGACY_NAME: &str = "ForbyTun";
 const COMMAND: &str = "--tun-service";
 const DELETE: u32 = 0x0001_0000;
 const WRITE_DAC: u32 = 0x0004_0000;
@@ -75,8 +78,8 @@ impl ServiceHandle {
         Self::new(unsafe { OpenSCManagerW(null(), null(), access) })
     }
 
-    fn service(&self, access: u32) -> io::Result<Self> {
-        Self::new(unsafe { OpenServiceW(self.0, wide(NAME).as_ptr(), access) })
+    fn service(&self, name: &str, access: u32) -> io::Result<Self> {
+        Self::new(unsafe { OpenServiceW(self.0, wide(name).as_ptr(), access) })
     }
 
     fn status(&self) -> io::Result<u32> {
@@ -100,7 +103,7 @@ fn is_error(error: &io::Error, code: u32) -> bool {
 
 pub fn start_tun_service(port: u16, token: &str, mode: crate::config::Mode) -> Result<bool> {
     let manager = ServiceHandle::manager(SC_MANAGER_CONNECT)?;
-    let service = match manager.service(SERVICE_START) {
+    let service = match manager.service(NAME, SERVICE_START) {
         Ok(service) => service,
         Err(error)
             if is_error(&error, ERROR_SERVICE_DOES_NOT_EXIST)
@@ -108,7 +111,7 @@ pub fn start_tun_service(port: u16, token: &str, mode: crate::config::Mode) -> R
         {
             return Ok(false);
         }
-        Err(error) => return Err(error).context("Не удалось открыть службу Forby TUN"),
+        Err(error) => return Err(error).context("Не удалось открыть службу TUN"),
     };
     let port = wide(port.to_string());
     let token = wide(token);
@@ -122,9 +125,9 @@ pub fn start_tun_service(port: u16, token: &str, mode: crate::config::Mode) -> R
         }
         let error = io::Error::last_os_error();
         if !is_error(&error, ERROR_SERVICE_ALREADY_RUNNING) {
-            return Err(error).context("Не удалось запустить службу Forby TUN");
+            return Err(error).context("Не удалось запустить службу TUN");
         }
-        ensure!(Instant::now() < deadline, "Служба Forby TUN уже занята");
+        ensure!(Instant::now() < deadline, "Служба TUN уже занята");
         thread::sleep(POLL);
     }
 }
@@ -151,6 +154,9 @@ fn install() -> Result<()> {
     {
         return Err(io::Error::last_os_error().into());
     }
+    // Old releases registered a recognizable service name. Remove it before
+    // creating the neutral one so an upgrade cannot leave both behind.
+    let _ = remove_service(LEGACY_NAME);
     let result = create(&wide(command), descriptor);
     unsafe { LocalFree(descriptor) };
     result
@@ -191,7 +197,7 @@ fn create(command: &[u16], descriptor: *mut std::ffi::c_void) -> Result<()> {
         CreateServiceW(
             manager.0,
             wide(NAME).as_ptr(),
-            wide("Forby TUN").as_ptr(),
+            wide(DISPLAY_NAME).as_ptr(),
             WRITE_DAC | DELETE,
             SERVICE_WIN32_OWN_PROCESS,
             SERVICE_DEMAND_START,
@@ -248,10 +254,18 @@ fn current_user_sid() -> Result<String> {
 }
 
 fn remove() -> Result<()> {
+    let current = remove_service(NAME);
+    let legacy = remove_service(LEGACY_NAME);
+    current?;
+    legacy
+}
+
+fn remove_service(name: &str) -> Result<()> {
     let manager = ServiceHandle::manager(SC_MANAGER_CONNECT)?;
-    let service = match manager
-        .service(SERVICE_QUERY_STATUS | SERVICE_STOP | SERVICE_CHANGE_CONFIG | DELETE)
-    {
+    let service = match manager.service(
+        name,
+        SERVICE_QUERY_STATUS | SERVICE_STOP | SERVICE_CHANGE_CONFIG | DELETE,
+    ) {
         Ok(service) => service,
         Err(error) if is_error(&error, ERROR_SERVICE_DOES_NOT_EXIST) => return Ok(()),
         Err(error) => return Err(error.into()),
@@ -295,10 +309,7 @@ fn remove() -> Result<()> {
                 }
             }
         }
-        ensure!(
-            Instant::now() < deadline,
-            "Служба Forby TUN не остановилась"
-        );
+        ensure!(Instant::now() < deadline, "Служба TUN не остановилась");
         thread::sleep(POLL);
     }
 }
@@ -411,7 +422,7 @@ unsafe extern "system" fn service_control(control: u32) {
 fn serve(port: &str, token: &str, mode: &str) -> Result<()> {
     let mode = crate::config::Mode::from_helper_arg(mode)
         .filter(|mode| *mode != crate::config::Mode::Proxy)
-        .context("Некорректный режим службы Forby TUN")?;
+        .context("Некорректный режим службы TUN")?;
     let port = port.parse::<u16>()?;
     let stream =
         TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, port).into(), Duration::from_secs(2))?;

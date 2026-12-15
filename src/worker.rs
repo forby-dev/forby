@@ -25,9 +25,9 @@ use crate::{
 };
 
 #[cfg(not(target_os = "android"))]
-mod server_check;
+mod real_ping;
 #[cfg(not(target_os = "android"))]
-pub use server_check::ServerTarget;
+use real_ping::RealPing;
 #[cfg(not(target_os = "android"))]
 mod tcp_ping;
 #[cfg(not(target_os = "android"))]
@@ -35,17 +35,27 @@ pub use tcp_ping::TcpLatency;
 #[cfg(not(target_os = "android"))]
 use tcp_ping::{PingProgress, TcpPing};
 
+#[cfg(not(target_os = "android"))]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct ServerTarget {
+    pub revision: u64,
+    pub subscription: usize,
+    pub row: usize,
+}
+
 #[cfg_attr(target_os = "android", derive(serde::Deserialize))]
 pub enum Command {
     Import(String),
     Refresh,
     Ping,
     #[cfg(not(target_os = "android"))]
-    CheckServer(ServerTarget),
+    PingServer(ServerTarget),
     #[cfg(not(target_os = "android"))]
     CancelPing,
     #[cfg(not(target_os = "android"))]
     SetStartupPing(bool),
+    #[cfg(not(target_os = "android"))]
+    SetPingType(profiles::PingType),
     #[cfg(not(target_os = "android"))]
     SetAppearance(profiles::Appearance),
     ResetStatistics,
@@ -104,6 +114,8 @@ pub enum Event {
     #[cfg(not(target_os = "android"))]
     StartupPing(bool),
     #[cfg(not(target_os = "android"))]
+    PingType(profiles::PingType),
+    #[cfg(not(target_os = "android"))]
     SettingsError(String),
     #[cfg(not(target_os = "android"))]
     Appearance(profiles::Appearance),
@@ -114,9 +126,9 @@ pub enum Event {
     #[cfg(not(target_os = "android"))]
     TcpPingStarted,
     #[cfg(not(target_os = "android"))]
-    ServerChecked {
+    ServerPinged {
         target: ServerTarget,
-        latency: Option<u64>,
+        latency: TcpLatency,
     },
     #[cfg(not(target_os = "android"))]
     TcpPingRow {
@@ -228,6 +240,8 @@ pub fn start(
             last_sample: Instant::now(),
             #[cfg(not(target_os = "android"))]
             startup_ping_pending: store.startup_ping(),
+            #[cfg(not(target_os = "android"))]
+            ping_type: store.ping_type(),
             store,
             journal,
             session: None,
@@ -239,13 +253,17 @@ pub fn start(
             #[cfg(not(target_os = "android"))]
             tcp_ping: TcpPing::default(),
             #[cfg(not(target_os = "android"))]
-            checks: server_check::ServerChecks::default(),
+            real_ping: RealPing::default(),
+            #[cfg(not(target_os = "android"))]
+            single_ping: None,
             emit,
         };
         let mode = worker.store.preferred_mode();
         worker.send(Event::PreferredMode(mode));
         #[cfg(not(target_os = "android"))]
         worker.send(Event::StartupPing(worker.startup_ping_pending));
+        #[cfg(not(target_os = "android"))]
+        worker.send(Event::PingType(worker.ping_type));
         worker.publish_profiles();
         worker.publish_statistics(false, None);
         // Use the saved profile before background subscription refreshes can reorder rows.
@@ -277,12 +295,16 @@ struct Worker<F> {
     startup_refresh: VecDeque<String>,
     #[cfg(not(target_os = "android"))]
     startup_ping_pending: bool,
+    #[cfg(not(target_os = "android"))]
+    ping_type: profiles::PingType,
     #[cfg(target_os = "android")]
     ping: Option<PingJob>,
     #[cfg(not(target_os = "android"))]
     tcp_ping: TcpPing,
     #[cfg(not(target_os = "android"))]
-    checks: server_check::ServerChecks,
+    real_ping: RealPing,
+    #[cfg(not(target_os = "android"))]
+    single_ping: Option<ServerTarget>,
     emit: F,
 }
 
@@ -313,20 +335,27 @@ impl<F: Fn(Event)> Worker<F> {
             #[cfg(not(target_os = "android"))]
             if self.startup_ping_pending && self.startup_refresh.is_empty() {
                 self.startup_ping_pending = false;
-                self.start_tcp_ping();
+                self.start_ping();
             }
             #[cfg(not(target_os = "android"))]
             if self.tcp_ping.cancel_on_route_change(self.tcp_ping_route()) {
-                self.start_tcp_ping();
+                if let Some(target) = self.single_ping.take() {
+                    self.send(Event::ServerPinged {
+                        target,
+                        latency: TcpLatency::Unmeasured,
+                    });
+                } else {
+                    self.start_ping();
+                }
             }
             #[cfg(target_os = "android")]
             self.finish_ping();
             #[cfg(not(target_os = "android"))]
-            if let Some(event) = self.checks.advance(&self.store, self.revision) {
-                self.send(event);
-            }
-            #[cfg(not(target_os = "android"))]
-            match self.tcp_ping.advance(self.revision) {
+            match self
+                .tcp_ping
+                .advance(self.revision)
+                .or_else(|| self.real_ping.advance(self.revision))
+            {
                 Some(PingProgress::Row {
                     subscription,
                     row,
@@ -337,7 +366,7 @@ impl<F: Fn(Event)> Worker<F> {
                     row,
                     latency,
                 }),
-                Some(PingProgress::Finished) => self.publish_tcp_latencies(),
+                Some(PingProgress::Finished) => self.finished_ping(),
                 None => {}
             }
             let timeout = self.wait_time();
@@ -349,7 +378,7 @@ impl<F: Fn(Event)> Worker<F> {
                     #[cfg(target_os = "android")]
                     drop(self.ping.take());
                     #[cfg(not(target_os = "android"))]
-                    self.checks.stop();
+                    self.stop_pings();
                     let error = result.err().map(|error| error.to_string());
                     self.journal.write(
                         error.as_deref().unwrap_or("Forby завершён"),
@@ -418,21 +447,27 @@ impl<F: Fn(Event)> Worker<F> {
             #[cfg(not(target_os = "android"))]
             Command::Ping => {
                 self.startup_ping_pending = false;
-                self.start_tcp_ping();
+                self.start_ping();
                 Ok(())
             }
             #[cfg(not(target_os = "android"))]
-            Command::CheckServer(target) => {
-                if target.revision == self.revision {
-                    self.checks.enqueue(target);
-                }
+            Command::PingServer(target) => {
+                self.start_server_ping(target);
                 Ok(())
             }
             #[cfg(not(target_os = "android"))]
             Command::CancelPing => {
                 self.startup_ping_pending = false;
-                if self.tcp_ping.cancel() {
-                    self.publish_tcp_latencies();
+                let single = self.single_ping.take();
+                let tcp = self.tcp_ping.cancel();
+                let https = self.real_ping.cancel();
+                if let Some(target) = single {
+                    self.send(Event::ServerPinged {
+                        target,
+                        latency: TcpLatency::Unmeasured,
+                    });
+                } else if tcp || https {
+                    self.publish_latencies();
                 }
                 Ok(())
             }
@@ -451,6 +486,20 @@ impl<F: Fn(Event)> Worker<F> {
                         self.startup_ping_pending &= enabled;
                         self.send(Event::StartupPing(enabled));
                     }
+                    Err(error) => self.send(Event::SettingsError(error.to_string())),
+                }
+                Ok(())
+            }
+            #[cfg(not(target_os = "android"))]
+            Command::SetPingType(ping_type) => {
+                match self.store.save_ping_type(ping_type) {
+                    Ok(()) if self.ping_type != ping_type => {
+                        self.ping_type = ping_type;
+                        self.stop_pings();
+                        self.send(Event::PingType(ping_type));
+                        self.publish_latencies();
+                    }
+                    Ok(()) => {}
                     Err(error) => self.send(Event::SettingsError(error.to_string())),
                 }
                 Ok(())
@@ -512,7 +561,7 @@ impl<F: Fn(Event)> Worker<F> {
                 .collect(&mut self.statistics.counts)
                 .context("Не удалось получить статистику Xray")?
         {
-            return Ok(Some("Для подсчёта запросов обновите службу Forby TUN."));
+            return Ok(Some("Для подсчёта запросов обновите службу TUN."));
         }
         Ok(None)
     }
@@ -598,7 +647,10 @@ impl<F: Fn(Event)> Worker<F> {
             .unwrap_or(3600);
         let until_refresh = Duration::from_secs(until_refresh.min(3600));
         #[cfg(not(target_os = "android"))]
-        let until_refresh = if self.tcp_ping.running() || self.checks.running() {
+        let until_refresh = if self.tcp_ping.running()
+            || self.real_ping.running()
+            || self.single_ping.is_some()
+        {
             until_refresh.min(Duration::from_millis(25))
         } else {
             until_refresh
@@ -806,25 +858,25 @@ impl<F: Fn(Event)> Worker<F> {
             "Список изменился. Подтвердите сброс заново"
         );
         self.startup_ping_pending = false;
-        if self.tcp_ping.cancel() {
-            self.publish_tcp_latencies();
-        }
+        self.stop_pings();
         let stopped = self.disconnect();
         self.send(Event::Network(Network::Offline));
         let recovered = connection::recover(&self.store.directory);
         stopped?;
         recovered?;
 
-        self.checks.stop();
         let result = self.store.reset();
         if self.store.subscriptions().is_empty() {
             self.tcp_ping = TcpPing::default();
+            self.real_ping = RealPing::default();
             self.startup_refresh.clear();
             self.retry_after.clear();
         }
         self.publish_profiles();
         self.send(Event::PreferredMode(self.store.preferred_mode()));
         self.send(Event::StartupPing(self.store.startup_ping()));
+        self.ping_type = self.store.ping_type();
+        self.send(Event::PingType(self.ping_type));
         result?;
         self.reset_statistics()?;
         self.journal.clear()
@@ -1047,7 +1099,7 @@ impl<F: Fn(Event)> Worker<F> {
                             .map(|profile| ServerRow {
                                 name: profile.name.clone(),
                                 outbound: crate::config::outbound_description(&profile.config),
-                                tcp_latency: self.tcp_ping.latency(&profile.config),
+                                tcp_latency: self.latency(index, profile),
                                 selection: self.store.profile_selection(index, profile),
                             })
                             .collect(),
@@ -1059,13 +1111,90 @@ impl<F: Fn(Event)> Worker<F> {
     }
 
     #[cfg(not(target_os = "android"))]
-    fn start_tcp_ping(&mut self) {
-        let route = self.tcp_ping_route();
-        if self.tcp_ping.start(&self.store, self.revision, route) {
+    fn start_ping(&mut self) {
+        let started = match self.ping_type {
+            profiles::PingType::Tcp => {
+                let route = self.tcp_ping_route();
+                self.tcp_ping.start(&self.store, self.revision, route)
+            }
+            profiles::PingType::HttpsGet => self.real_ping.start(&self.store, self.revision),
+        };
+        if started {
             self.send(Event::TcpPingStarted);
-        } else if !self.tcp_ping.running() {
-            self.publish_tcp_latencies();
+        } else if !self.tcp_ping.running() && !self.real_ping.running() {
+            self.publish_latencies();
         }
+    }
+
+    #[cfg(not(target_os = "android"))]
+    fn start_server_ping(&mut self, target: ServerTarget) {
+        if target.revision != self.revision
+            || self.single_ping.is_some()
+            || self.tcp_ping.running()
+            || self.real_ping.running()
+        {
+            self.send(Event::ServerPinged {
+                target,
+                latency: TcpLatency::Unmeasured,
+            });
+            return;
+        }
+        let started = match self.ping_type {
+            profiles::PingType::Tcp => self.tcp_ping.start_target(
+                &self.store,
+                self.revision,
+                target,
+                self.tcp_ping_route(),
+            ),
+            profiles::PingType::HttpsGet => {
+                self.real_ping.start_target(&self.store, self.revision, target)
+            }
+        };
+        if started {
+            self.single_ping = Some(target);
+        } else {
+            self.send(Event::ServerPinged {
+                target,
+                latency: TcpLatency::Unmeasured,
+            });
+        }
+    }
+
+    #[cfg(not(target_os = "android"))]
+    fn finished_ping(&mut self) {
+        if let Some(target) = self.single_ping.take() {
+            let latency = self.latency_for_target(target);
+            self.send(Event::ServerPinged { target, latency });
+        } else {
+            self.publish_latencies();
+        }
+    }
+
+    #[cfg(not(target_os = "android"))]
+    fn latency_for_target(&self, target: ServerTarget) -> TcpLatency {
+        let Some(profile) = self
+            .store
+            .subscriptions()
+            .get(target.subscription)
+            .and_then(|sub| sub.profiles.get(target.row))
+        else {
+            return TcpLatency::Unmeasured;
+        };
+        match self.ping_type {
+            profiles::PingType::Tcp => self.tcp_ping.latency(&profile.config),
+            profiles::PingType::HttpsGet => self
+                .real_ping
+                .latency(&self.store.profile_selection(target.subscription, profile)),
+        }
+    }
+
+    #[cfg(not(target_os = "android"))]
+    fn stop_pings(&mut self) {
+        let _ = self.tcp_ping.cancel();
+        let _ = self.real_ping.cancel();
+        self.tcp_ping = TcpPing::default();
+        self.real_ping = RealPing::default();
+        self.single_ping = None;
     }
 
     #[cfg(not(target_os = "android"))]
@@ -1076,13 +1205,23 @@ impl<F: Fn(Event)> Worker<F> {
     }
 
     #[cfg(not(target_os = "android"))]
-    fn publish_tcp_latencies(&self) {
+    fn latency(&self, subscription: usize, profile: &profiles::Profile) -> TcpLatency {
+        match self.ping_type {
+            profiles::PingType::Tcp => self.tcp_ping.latency(&profile.config),
+            profiles::PingType::HttpsGet => self
+                .real_ping
+                .latency(&self.store.profile_selection(subscription, profile)),
+        }
+    }
+
+    #[cfg(not(target_os = "android"))]
+    fn publish_latencies(&self) {
         self.send(Event::TcpPingFinished {
             revision: self.revision,
             latencies: self
                 .store
                 .profiles()
-                .map(|(_, profile)| self.tcp_ping.latency(&profile.config))
+                .map(|(subscription, profile)| self.latency(subscription, profile))
                 .collect(),
         });
     }
@@ -1104,7 +1243,7 @@ impl<F: Fn(Event)> Worker<F> {
             }));
         }
         ensure!(!jobs.is_empty(), "Добавьте подписку");
-        self.ping = Some(PingJob::start(jobs, |target, _| {
+        self.ping = Some(PingJob::start(jobs, 4, |target, _| {
             target
                 .assets
                 .as_ref()
@@ -1179,6 +1318,7 @@ struct PingJob {
 impl PingJob {
     fn start<T: Send + Sync + 'static>(
         jobs: Vec<T>,
+        workers: usize,
         measure: impl Fn(&T, &AtomicBool) -> Option<u64> + Send + Sync + 'static,
     ) -> Self {
         let cancel = Arc::new(AtomicBool::new(false));
@@ -1189,7 +1329,7 @@ impl PingJob {
         let thread = thread::spawn(move || {
             let next = AtomicUsize::new(0);
             thread::scope(|scope| {
-                for _ in 0..jobs.len().min(4) {
+                for _ in 0..jobs.len().min(workers) {
                     let send = send.clone();
                     let (jobs, next, cancelled, measure) = (&jobs, &next, &cancelled, &measure);
                     scope.spawn(move || {
@@ -1262,6 +1402,10 @@ mod tests {
                 Some(Event::PreferredMode(Mode::Proxy))
             ));
             assert!(matches!(events.next(), Some(Event::StartupPing(value)) if value == enabled));
+            assert!(matches!(
+                events.next(),
+                Some(Event::PingType(profiles::PingType::Tcp))
+            ));
             assert!(matches!(events.next(), Some(Event::Subscriptions { .. })));
             if enabled {
                 assert!(matches!(events.next(), Some(Event::TcpPingFinished { .. })));
@@ -1292,6 +1436,7 @@ mod tests {
         store.save_selection(store.profile_selection(0, &store.subscriptions()[0].profiles[0]))?;
         store.save_mode(Mode::TunProxy)?;
         store.save_startup_ping(true)?;
+        store.save_ping_type(profiles::PingType::HttpsGet)?;
         let backup = directory.join("proxy-restore.json");
         let archive = directory.join("forby.log.1");
         let statistics = directory.join("statistics.json");
@@ -1332,6 +1477,7 @@ mod tests {
             assert!(store.subscriptions().is_empty());
             assert!(store.preferred_mode() == Mode::Proxy);
             assert!(!store.startup_ping());
+            assert_eq!(store.ping_type(), profiles::PingType::Tcp);
         }
         fs::remove_dir_all(directory)?;
         Ok(())
@@ -1371,6 +1517,10 @@ mod tests {
                 Some(Event::PreferredMode(Mode::TunProxy))
             ));
             assert!(matches!(events.next(), Some(Event::StartupPing(true))));
+            assert!(matches!(
+                events.next(),
+                Some(Event::PingType(profiles::PingType::Tcp))
+            ));
             assert!(matches!(
                 events.next(),
                 Some(Event::Subscriptions {

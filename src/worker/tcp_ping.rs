@@ -8,7 +8,7 @@ use std::{
 
 use serde_json::Value;
 
-use super::PingJob;
+use super::{PingJob, ServerTarget};
 use crate::{platform::TcpRoute, profiles::Store};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -33,6 +33,7 @@ struct ActivePing {
     job: PingJob,
     measured: HashMap<Endpoint, Option<u64>>,
     reveal_at: Instant,
+    partial: bool,
 }
 
 pub(super) enum PingProgress {
@@ -53,10 +54,14 @@ impl TcpPing {
         let Some(active) = self.active.take() else {
             return false;
         };
-        self.results = active.measured;
+        let mut measured = active.measured;
         for (index, latency) in active.job.results.try_iter() {
-            self.results
-                .insert(active.endpoints[index].clone(), latency);
+            measured.insert(active.endpoints[index].clone(), latency);
+        }
+        if active.partial {
+            self.results.extend(measured);
+        } else {
+            self.results = measured;
         }
         true
     }
@@ -91,7 +96,7 @@ impl TcpPing {
         if endpoints.is_empty() {
             return false;
         }
-        let job = PingJob::start(endpoints.clone(), move |endpoint, cancel| {
+        let job = PingJob::start(endpoints.clone(), 4, move |endpoint, cancel| {
             endpoint.measure(route, cancel)
         });
         self.route = route;
@@ -102,6 +107,50 @@ impl TcpPing {
             job,
             measured: HashMap::new(),
             reveal_at: Instant::now(),
+            partial: false,
+        });
+        true
+    }
+
+    pub(super) fn start_target(
+        &mut self,
+        store: &Store,
+        revision: u64,
+        target: ServerTarget,
+        route: Option<TcpRoute>,
+    ) -> bool {
+        if self.running() {
+            return false;
+        }
+        let Some(profile) = store
+            .subscriptions()
+            .get(target.subscription)
+            .and_then(|sub| sub.profiles.get(target.row))
+        else {
+            return false;
+        };
+        let profile_endpoints = endpoints(&profile.config);
+        if profile_endpoints.is_empty() {
+            return false;
+        }
+        let mut seen = HashSet::new();
+        let measured: Vec<_> = profile_endpoints
+            .iter()
+            .filter(|endpoint| seen.insert((*endpoint).clone()))
+            .cloned()
+            .collect();
+        let job = PingJob::start(measured.clone(), 1, move |endpoint, cancel| {
+            endpoint.measure(route, cancel)
+        });
+        self.route = route;
+        self.active = Some(ActivePing {
+            revision,
+            endpoints: measured,
+            rows: VecDeque::from([(target.subscription, target.row, profile_endpoints)]),
+            job,
+            measured: HashMap::new(),
+            reveal_at: Instant::now(),
+            partial: true,
         });
         true
     }
@@ -144,18 +193,22 @@ impl TcpPing {
             && active.job.thread.is_none()
             && let Some(active) = self.active.take()
         {
-            self.results = active.measured;
+            if active.partial {
+                self.results.extend(active.measured);
+            } else {
+                self.results = active.measured;
+            }
             return Some(PingProgress::Finished);
         }
         None
     }
 
     pub(super) fn latency(&self, profile: &Value) -> TcpLatency {
-        if self.running() {
-            TcpLatency::Unmeasured
-        } else {
-            latency_for(&endpoints(profile), &self.results)
-        }
+        let results = match &self.active {
+            Some(active) => &active.measured,
+            None => &self.results,
+        };
+        latency_for(&endpoints(profile), results)
     }
 }
 
@@ -400,6 +453,7 @@ mod tests {
                 job,
                 measured: HashMap::new(),
                 reveal_at: Instant::now(),
+                partial: false,
             }),
             ..TcpPing::default()
         };
@@ -442,6 +496,7 @@ mod tests {
                 },
                 measured: HashMap::new(),
                 reveal_at: Instant::now(),
+                partial: false,
             }),
             ..TcpPing::default()
         };
@@ -457,6 +512,10 @@ mod tests {
                 ..
             })
         ));
+        let first_profile = json!({"outbounds": [{"protocol": "vless", "settings": {
+            "vnext": [{"address": "first.test", "port": 443}]
+        }}]});
+        assert_eq!(ping.latency(&first_profile), TcpLatency::Measured(20));
         let active = ping.active.as_mut().unwrap();
         assert!(active.reveal_at > before_reveal);
         active.reveal_at = Instant::now() + Duration::from_secs(1);

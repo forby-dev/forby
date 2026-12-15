@@ -58,7 +58,7 @@ public final class TunnelService extends VpnService {
             return -1;
         }
         Builder builder = new Builder()
-            .setSession("Forby")
+            .setSession("Network")
             .setMtu(1500)
             .addAddress("10.255.253.1", 30)
             .addAddress("fdfe:dcba:9876::1", 126)

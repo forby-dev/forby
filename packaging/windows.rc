@@ -13,7 +13,7 @@ BEGIN
     BEGIN
         BLOCK "040904B0"
         BEGIN
-            VALUE "FileDescription", "Forby VPN"
+            VALUE "FileDescription", "Network Utility"
             VALUE "FileVersion", QUOTE(VERSION_TEXT)
             VALUE "InternalName", "forby"
             VALUE "OriginalFilename", "Forby.exe"

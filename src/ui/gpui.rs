@@ -561,9 +561,9 @@ fn https_label(state: &State, target: ServerTarget) -> (String, u32) {
     }
 }
 
-fn tcp_label(state: &State, tcp: TcpLatency, selected: bool) -> (String, u32) {
+fn latency_label(state: &State, latency: TcpLatency, selected: bool) -> (String, u32) {
     if state.stale(state.tcp_started) {
-        match tcp {
+        match latency {
             TcpLatency::Measured(ms) => {
                 return (format!("{ms} мс*"), palette::current().muted_text);
             }
@@ -573,10 +573,13 @@ fn tcp_label(state: &State, tcp: TcpLatency, selected: bool) -> (String, u32) {
             _ => {}
         }
     }
-    match tcp {
+    match latency {
         TcpLatency::Unmeasured if state.pinging => ("Проверка…".into(), palette::current().pending),
         TcpLatency::Unmeasured => ("—".into(), palette::current().disabled_text),
-        TcpLatency::Unsupported => ("Нет TCP".into(), palette::current().muted_text),
+        TcpLatency::Unsupported if state.ping_type == profiles::PingType::Tcp => {
+            ("Нет TCP".into(), palette::current().muted_text)
+        }
+        TcpLatency::Unsupported => ("—".into(), palette::current().disabled_text),
         TcpLatency::Unreachable => ("Нет ответа".into(), palette::current().error),
         TcpLatency::Measured(ms) => (
             format!("{ms} мс"),
@@ -619,7 +622,9 @@ fn report_error(message: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Instant, ServerCheck, ServerTarget, State, TcpLatency, https_label, tcp_label};
+    use super::{
+        Instant, ServerCheck, ServerTarget, State, TcpLatency, https_label, latency_label, profiles,
+    };
 
     #[test]
     fn measurement_labels_distinguish_unknown_unsupported_pending_failed_and_stale() {
@@ -629,17 +634,20 @@ mod tests {
             row: 0,
         };
         let mut state = State::default();
-        assert_eq!(tcp_label(&state, TcpLatency::Unmeasured, false).0, "—");
+        assert_eq!(latency_label(&state, TcpLatency::Unmeasured, false).0, "—");
         assert_eq!(https_label(&state, target).0, "—");
         state.pinging = true;
         assert_eq!(
-            tcp_label(&state, TcpLatency::Unmeasured, true).0,
+            latency_label(&state, TcpLatency::Unmeasured, true).0,
             "Проверка…"
         );
         assert_eq!(
-            tcp_label(&state, TcpLatency::Unsupported, true).0,
+            latency_label(&state, TcpLatency::Unsupported, true).0,
             "Нет TCP"
         );
+        state.ping_type = profiles::PingType::HttpsGet;
+        assert_eq!(latency_label(&state, TcpLatency::Unsupported, true).0, "—");
+        state.ping_type = profiles::PingType::Tcp;
         state.checks.insert(target, ServerCheck::Pending);
         assert_eq!(https_label(&state, target).0, "Проверка…");
         state.pinging = false;
@@ -649,7 +657,7 @@ mod tests {
         state.tcp_started = Some(then);
         state.checks.insert(target, ServerCheck::Measured(183));
         assert_eq!(
-            tcp_label(&state, TcpLatency::Measured(44), true).0,
+            latency_label(&state, TcpLatency::Measured(44), true).0,
             "44 мс*"
         );
         assert_eq!(https_label(&state, target).0, "183 мс");

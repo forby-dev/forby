@@ -115,7 +115,7 @@ impl Forby {
         if let Some((target, server)) = state.selected_server()
             && (!state.target_differs() || state.connection_pending())
         {
-            let (tcp, _) = tcp_label(state, server.tcp_latency, false);
+            let (latency, _) = latency_label(state, server.tcp_latency, false);
             let (https, color) = https_label(state, target);
             let known = state.checks.contains_key(&target);
             let label = if known {
@@ -123,7 +123,7 @@ impl Forby {
             } else {
                 "Проверить HTTPS".into()
             };
-            let stale = tcp.ends_with('*') || https.ends_with('*');
+            let stale = latency.ends_with('*') || https.ends_with('*');
             let hint = if stale {
                 "Проверить по HTTPS. * Результату больше 10 минут"
             } else {
@@ -131,7 +131,11 @@ impl Forby {
             };
             checks = checks
                 .child(divider())
-                .child(div().flex_shrink_0().child(format!("TCP  {tcp}")))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .child(format!("{}  {latency}", state.ping_type.label())),
+                )
                 .child(divider())
                 .child(control(
                     "check-selected",

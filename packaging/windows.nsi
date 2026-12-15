@@ -52,7 +52,7 @@ FunctionEnd
     ExecWait '"$INSTDIR\Forby.exe" --remove-tun-service' $0
     ${If} ${Errors}
     ${OrIf} $0 != 0
-      MessageBox MB_OK|MB_ICONSTOP "Could not remove the Forby TUN service (code $0)." /SD IDOK
+      MessageBox MB_OK|MB_ICONSTOP "Could not remove the network service (code $0)." /SD IDOK
       SetErrorLevel 1
       Abort
     ${EndIf}
@@ -92,7 +92,7 @@ Section "Forby"
   ExecWait '"$INSTDIR\Forby.exe" --install-tun-service' $0
   ${If} ${Errors}
   ${OrIf} $0 != 0
-    MessageBox MB_OK|MB_ICONSTOP "Could not register the Forby TUN service (code $0)." /SD IDOK
+    MessageBox MB_OK|MB_ICONSTOP "Could not register the network service (code $0)." /SD IDOK
     SetErrorLevel 1
     Abort
   ${EndIf}
@@ -118,6 +118,7 @@ Section "Uninstall"
     Abort
   Delete "$SMPROGRAMS\Forby.lnk"
   DeleteRegValue HKCU "${AUTOSTART_KEY}" "Forby"
+  DeleteRegValue HKCU "${AUTOSTART_KEY}" "NetHelper"
   Delete "$INSTDIR\NOTICES.txt"
   Delete "$INSTDIR\vcruntime140.dll"
   Delete "$INSTDIR\xray\xray.exe"

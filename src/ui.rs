@@ -38,7 +38,7 @@ enum Action {
     Import(String),
     Refresh,
     Ping,
-    CheckServer(ServerTarget),
+    PingServer(ServerTarget),
     Remove {
         revision: u64,
         subscription: usize,
@@ -61,6 +61,7 @@ enum Action {
     Navigate(Page),
     SetAutostart(bool),
     SetStartupPing(bool),
+    SetPingType(crate::profiles::PingType),
     SetAppearance(crate::profiles::Appearance),
     ResetStatistics,
     ResetStatisticsConfirmed,
@@ -157,13 +158,6 @@ impl ConnectionStatus {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum ServerCheck {
-    Pending,
-    Measured(u64),
-    Failed,
-}
-
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 enum Page {
     #[default]
@@ -180,10 +174,10 @@ struct State {
     appearance: crate::profiles::Appearance,
     autostart: bool,
     startup_ping: bool,
+    ping_type: crate::profiles::PingType,
     page: Page,
     statistics_from_settings: bool,
-    tcp_started: Option<Instant>,
-    checked_at: HashMap<ServerTarget, Instant>,
+    measured_at: HashMap<ServerTarget, Instant>,
     feedback: Option<(String, bool)>,
     worker_lost: bool,
     importing: bool,
@@ -200,7 +194,6 @@ struct State {
     connection_error: Option<&'static str>,
     busy: bool,
     pinging: bool,
-    checks: HashMap<ServerTarget, ServerCheck>,
     closing: bool,
 }
 
@@ -210,10 +203,10 @@ impl Default for State {
             appearance: Default::default(),
             autostart: false,
             startup_ping: false,
+            ping_type: Default::default(),
             page: Page::Connection,
             statistics_from_settings: false,
-            tcp_started: None,
-            checked_at: HashMap::new(),
+            measured_at: HashMap::new(),
             feedback: None,
             worker_lost: false,
             importing: false,
@@ -230,7 +223,6 @@ impl Default for State {
             connection_error: None,
             busy: false,
             pinging: false,
-            checks: HashMap::new(),
             closing: false,
         }
     }
@@ -315,11 +307,16 @@ impl State {
             return !self.closing && !self.resetting;
         }
         self.can_edit()
-            && self
-                .subscriptions
-                .iter()
-                .flat_map(|sub| &sub.servers)
-                .any(|server| server.tcp_latency != TcpLatency::Unsupported)
+            && match self.ping_type {
+                crate::profiles::PingType::Tcp => self
+                    .subscriptions
+                    .iter()
+                    .flat_map(|sub| &sub.servers)
+                    .any(|server| server.tcp_latency != TcpLatency::Unsupported),
+                crate::profiles::PingType::HttpsGet => {
+                    self.subscriptions.iter().any(|sub| !sub.servers.is_empty())
+                }
+            }
     }
 
     fn can_check(&self, target: ServerTarget) -> bool {
@@ -538,6 +535,7 @@ impl State {
             }
             Action::SetAutostart(enabled) => return self.set_autostart(enabled),
             Action::SetStartupPing(enabled) => Command::SetStartupPing(enabled),
+            Action::SetPingType(ping_type) => Command::SetPingType(ping_type),
             Action::SetAppearance(theme) => Command::SetAppearance(theme),
             Action::Reset if self.can_reset() => {
                 return Some(Effect::Confirm {
@@ -737,6 +735,20 @@ impl State {
             }
             Event::Statistics(snapshot) => self.statistics = snapshot,
             Event::StartupPing(enabled) => self.startup_ping = enabled,
+            Event::PingType(ping_type) => {
+                if self.ping_type != ping_type {
+                    self.ping_type = ping_type;
+                    self.pinging = false;
+                    self.tcp_started = None;
+                    for server in self
+                        .subscriptions
+                        .iter_mut()
+                        .flat_map(|sub| &mut sub.servers)
+                    {
+                        server.tcp_latency = TcpLatency::Unmeasured;
+                    }
+                }
+            }
             Event::Appearance(theme) => self.appearance = theme,
             Event::SettingsError(message) => self.feedback = Some((message, true)),
             Event::ResetFinished(error) => {
@@ -769,9 +781,12 @@ impl State {
                     .iter_mut()
                     .flat_map(|sub| &mut sub.servers)
                 {
-                    if server.tcp_latency != TcpLatency::Unsupported {
-                        server.tcp_latency = TcpLatency::Unmeasured;
+                    if self.ping_type == crate::profiles::PingType::Tcp
+                        && server.tcp_latency == TcpLatency::Unsupported
+                    {
+                        continue;
                     }
+                    server.tcp_latency = TcpLatency::Unmeasured;
                 }
             }
             Event::TcpPingRow {
@@ -1492,6 +1507,49 @@ mod tests {
         assert!(state.can_ping());
         state.handle(Action::Ping, &worker, true);
         assert!(matches!(requests.try_recv(), Ok(Command::CancelPing)));
+    }
+
+    #[test]
+    fn switching_ping_type_clears_only_ping_results_and_keeps_manual_checks() {
+        let (worker, _requests) = mpsc::channel();
+        let mut state = State {
+            subscriptions: vec![subscription(&["Первый"])],
+            revision: 1,
+            ..Default::default()
+        };
+        let target = ServerTarget {
+            revision: 1,
+            subscription: 0,
+            row: 0,
+        };
+        state.subscriptions[0].servers[0].tcp_latency = TcpLatency::Measured(40);
+        state.checks.insert(target, ServerCheck::Measured(90));
+        state.tcp_started = Some(Instant::now());
+        state.pinging = true;
+        state.apply(
+            Event::PingType(crate::profiles::PingType::HttpsGet),
+            &worker,
+        );
+        assert!(state.ping_type == crate::profiles::PingType::HttpsGet);
+        assert!(!state.pinging && state.tcp_started.is_none());
+        assert_eq!(
+            state.subscriptions[0].servers[0].tcp_latency,
+            TcpLatency::Unmeasured
+        );
+        assert_eq!(state.checks[&target], ServerCheck::Measured(90));
+        state.subscriptions[0].servers[0].tcp_latency = TcpLatency::Unsupported;
+        state.apply(Event::TcpPingStarted, &worker);
+        assert_eq!(
+            state.subscriptions[0].servers[0].tcp_latency,
+            TcpLatency::Unmeasured
+        );
+        state.apply(Event::PingType(crate::profiles::PingType::Tcp), &worker);
+        state.subscriptions[0].servers[0].tcp_latency = TcpLatency::Unsupported;
+        state.apply(Event::TcpPingStarted, &worker);
+        assert_eq!(
+            state.subscriptions[0].servers[0].tcp_latency,
+            TcpLatency::Unsupported
+        );
     }
 
     #[test]

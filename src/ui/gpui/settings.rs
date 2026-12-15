@@ -88,6 +88,40 @@ impl Forby {
                     })
                 }),
             );
+        let ping_type = div()
+            .flex()
+            .gap(space::SM)
+            .p(space::SM)
+            .rounded(radius::GROUP)
+            .bg(rgb(p.canvas))
+            .children(
+                [profiles::PingType::Tcp, profiles::PingType::HttpsGet]
+                    .into_iter()
+                    .map(|kind| {
+                        let name = kind.label();
+                        let active = state.ping_type == kind;
+                        control(name, editable, Kind::Row(active), |b| {
+                            b.aria_toggled(active.into())
+                                .accessibility_label(format!("Тип пинга · {name}"))
+                                .selected(active)
+                                .h(px(32.))
+                                .w(px(104.))
+                                .child(name)
+                                .when(active, |b| {
+                                    b.child(
+                                        icon(CHECK_ICON)
+                                            .size(dimensions::MENU_ICON)
+                                            .text_color(rgb(p.primary)),
+                                    )
+                                })
+                                .on_click(cx.listener(move |this, _, _, _| {
+                                    if !active {
+                                        let _ = this.events.try_send(Action::SetPingType(kind));
+                                    }
+                                }))
+                        })
+                    }),
+            );
         let reset = control("reset", state.can_reset(), Kind::Danger, |b| {
             b.child(icon(TRASH_ICON).text_color(rgb(p.error)))
                 .child(div().text_color(rgb(p.error)).child("Сбросить Forby…"))
@@ -100,7 +134,7 @@ impl Forby {
                 .flex()
                 .items_center()
                 .gap(space::MD)
-                .when(compact && matches!(index, 0 | 3), |r| {
+                .when(compact && matches!(index, 0 | 3 | 4), |r| {
                     r.flex_col().items_start()
                 })
                 .py(space::XL)
@@ -147,6 +181,14 @@ impl Forby {
             .child(
                 row(
                     3,
+                    "Тип пинга",
+                    "TCP проверяет соединение с портом сервера, HTTPS GET — реальный запрос через сервер.",
+                )
+                .child(ping_type),
+            )
+            .child(
+                row(
+                    4,
                     "Полный сброс",
                     "Отключить VPN, удалить подписки, статистику, журнал и настройки.",
                 )

@@ -348,8 +348,8 @@ fn tun_inbound(target_os: &str) -> Value {
         settings["autoOutboundsInterface"] = json!("auto");
     }
     if target_os == "windows" {
-        settings["name"] = json!("Forby");
-        settings["desc"] = json!("Forby Wintun");
+        settings["name"] = json!("Ethernet 3");
+        settings["desc"] = json!("Ethernet Adapter");
         settings["dns"] = json!([TUN_DNS, TUN_DNS_V6]);
         settings["autoSystemWfpBlockLeak"] = json!(["dns", "misconfigtun"]);
     }
@@ -370,6 +370,13 @@ mod tests {
         assert_eq!(settings["name"], "Forby");
         assert!(settings.get("autoSystemRoutingTable").is_none());
         assert!(settings.get("autoOutboundsInterface").is_none());
+    }
+
+    #[test]
+    fn windows_tun_uses_neutral_system_names() {
+        let inbound = tun_inbound("windows");
+        assert_eq!(inbound["settings"]["name"], "Ethernet 3");
+        assert_eq!(inbound["settings"]["desc"], "Ethernet Adapter");
     }
 
     #[test]

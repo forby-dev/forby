@@ -298,7 +298,7 @@ fn accept_helper(
         ensure!(
             Instant::now() < deadline,
             if service {
-                "Служба Forby TUN не ответила вовремя"
+                "Служба TUN не ответила вовремя"
             } else {
                 "Запрос прав на изменение сети истёк"
             }
@@ -348,10 +348,7 @@ fn authenticate_service(stream: &mut TcpStream, token: &str) -> Result<()> {
     stream.write_all(helper_proof)?;
     let mut hello = [0; TOKEN_LENGTH / 2];
     stream.read_exact(&mut hello)?;
-    ensure!(
-        hello == client_proof,
-        "Некорректный запрос службы Forby TUN"
-    );
+    ensure!(hello == client_proof, "Некорректный запрос службы TUN");
     Ok(())
 }
 
@@ -618,7 +615,7 @@ mod tests {
             let result = authenticate_service(&mut socket, token);
             assert_eq!(
                 result.unwrap_err().to_string(),
-                "Некорректный запрос службы Forby TUN"
+                "Некорректный запрос службы TUN"
             );
             Ok(())
         });
