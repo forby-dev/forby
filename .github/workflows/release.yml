@@ -38,14 +38,14 @@ jobs:
           github-token: ${{ github.token }}
           run-id: 49625036229
           name: windows-x64
-          path: release/windows
+          path: release
       - name: Download existing Linux artifact (no rebuild)
         uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
           run-id: 49625036229
           name: linux-x64
-          path: release/linux
+          path: release
       - name: Publish the two existing packages
         id: publish
         env:
@@ -57,10 +57,10 @@ jobs:
           source_sha=53409c8c337575b01ac8e635ba5917fca64455e33d4f7f146f71baf603fbb722
           win="Forby-$version-windows-x64-setup.exe"
           linux="Forby-$version-linux-x64.tar.gz"
-          test "$(tr -d '\r\n' < release/windows/source-windows-x64.txt)" = "$source_sha"
-          test "$(tr -d '\r\n' < release/linux/source-linux-x64.txt)" = "$source_sha"
-          test -s "release/windows/$win"
-          test -s "release/linux/$linux"
+          test "$(tr -d '\r\n' < release/source-windows-x64.txt)" = "$source_sha"
+          test "$(tr -d '\r\n' < release/source-linux-x64.txt)" = "$source_sha"
+          test -s "release/$win"
+          test -s "release/$linux"
           if gh release view "v$version" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "Release v$version already exists; refusing to overwrite it."
             exit 1
@@ -77,7 +77,7 @@ jobs:
 
   build-desktop:
     needs: recover-desktop
-    if: always() && !cancelled() && needs.recover-desktop.outputs.reused != 'true'
+    if: false # Existing Windows and Linux builds are being published; do not rebuild.
     name: ${{ matrix.platform }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
@@ -426,7 +426,7 @@ jobs:
           if-no-files-found: error
 
   publish-desktop:
-    name: Publish Windows and Linux
+    if: false # Recovery job publishes the existing packages. Publish Windows and Linux
     needs: [recover-desktop, build-desktop]
     if: always() && !cancelled() && (needs.build-desktop.result == 'success' || needs.build-desktop.result == 'failure')
     runs-on: ubuntu-24.04
