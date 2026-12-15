@@ -46,7 +46,7 @@ jobs:
           esac
           git init --object-format="$object_format"
           git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
-          git -c protocol.version=2 fetch --no-tags --depth=1 origin "$GITHUB_REF"
+          git -c protocol.version=2 fetch --no-tags --depth=1 origin "$GITHUB_SHA"
           git checkout --detach FETCH_HEAD
           actual=$(git rev-parse HEAD)
           if [[ "$actual" != "$GITHUB_SHA" ]]; then
@@ -65,14 +65,14 @@ jobs:
           set -euo pipefail
           echo "reuse=false" >> "$GITHUB_OUTPUT"
           version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["package"]["version"])')
-          if [[ "$version" != "0.1.81" ]]; then exit 0; fi
-          old=de65d18e7c492ff11f83b3460b9e68669f1c548bcea64579ab6d7219f53a2202
-          git fetch --no-tags --depth=50 origin "$GITHUB_REF"
+          if [[ "$version" != "0.1.82" ]]; then exit 0; fi
+          old=53409c8c337575b01ac8e635ba5917fca64455e33d4f7f146f71baf603fbb722
+          git fetch --no-tags --depth=1 origin "$old"
           if ! git diff --quiet "$old" HEAD -- . ':(exclude).github/workflows/release.yml'; then
-            echo "Source changed; existing packages will not be reused."
+            echo "Application sources changed; refusing to reuse existing packages."
             exit 0
           fi
-          if gh release view v0.1.81 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          if gh release view v0.1.82 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "Release already exists; skip recovery."
             exit 0
           fi
@@ -82,17 +82,17 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
-          run-id: 49314332059
+          run-id: 49625036229
           name: windows-x64
-          path: recovered
+          path: recovered/windows
       - name: Download successful Linux artifact
         if: steps.check.outputs.reuse == 'true'
         uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
-          run-id: 49314332059
+          run-id: 49625036229
           name: linux-x64
-          path: recovered
+          path: recovered/linux
       - name: Publish verified existing desktop packages
         id: recovery
         if: steps.check.outputs.reuse == 'true'
@@ -101,24 +101,23 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          old=de65d18e7c492ff11f83b3460b9e68669f1c548bcea64579ab6d7219f53a2202
-          cd recovered
+          old=53409c8c337575b01ac8e635ba5917fca64455e33d4f7f146f71baf603fbb722
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["package"]["version"])')
+          win="Forby-$version-windows-x64-setup.exe"
+          linux="Forby-$version-linux-x64.tar.gz"
           for platform in windows-x64 linux-x64; do
-            test "$(tr -d '\r\n' < "source-$platform.txt")" = "$old"
+            test "$(tr -d '\r\n' < "recovered/$platform/source-$platform.txt")" = "$old"
           done
-          win=Forby-0.1.81-windows-x64-setup.exe
-          linux=Forby-0.1.81-linux-x64.tar.gz
-          test -s "$win"
-          test -s "$linux"
+          test -s "recovered/windows/$win"
+          test -s "recovered/linux/$linux"
+          mkdir -p recovered/checksums
+          cp "recovered/windows/$win" "recovered/linux/$linux" recovered/checksums/
+          cd recovered/checksums
           sha256sum "$win" "$linux" > SHA256SUMS.txt
-          # The artifacts were built from identical application sources. Target
-          # the current default branch, not the historical workflow commit:
-          # GitHub requires extra workflow permissions for the latter.
-          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
-          gh release create v0.1.81 "$win" "$linux" SHA256SUMS.txt \
-            --repo "$GITHUB_REPOSITORY" --target main \
-            --title "Forby 0.1.81" --prerelease \
-            --notes "Experimental Windows x64 and Linux x64 builds. macOS packages are pending. Xray Core is bundled. Linux targets Ubuntu 24.04 and compatible systems; the system proxy targets GNOME. Verify SHA256SUMS.txt before installing. VPN functionality has not been validated on every platform."
+          gh release create "v$version" "$win" "$linux" SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Forby $version" --prerelease \
+            --notes "Experimental Windows x64 and Linux x64 builds, built successfully by GitHub Actions. Xray Core is bundled. Linux targets Ubuntu 24.04 and compatible systems; the system proxy targets GNOME. Verify SHA256SUMS.txt before installing."
           echo "reused=true" >> "$GITHUB_OUTPUT"
 
   build-desktop:
