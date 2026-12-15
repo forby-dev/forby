@@ -685,3 +685,5 @@ jobs:
           available=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep -v '^SHA256SUMS.txt$')
           printf 'Experimental desktop builds. Available packages:\n\n%s\n\nXray Core is bundled. Linux targets Ubuntu 24.04 and compatible systems; system proxy targets GNOME. macOS packages are ad-hoc signed, not Apple-notarized. VPN functionality has not been validated on every platform. Verify SHA256SUMS.txt before installing.\n' "$available" > release-notes.txt
           gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --notes-file release-notes.txt
+
+# Trigger the versioned release workflow from the current main revision.
