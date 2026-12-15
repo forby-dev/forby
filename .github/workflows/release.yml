@@ -149,7 +149,7 @@ jobs:
           esac
           git init --object-format="$object_format"
           git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
-          git -c protocol.version=2 fetch --no-tags --depth=1 origin "$GITHUB_REF"
+          git -c protocol.version=2 fetch --no-tags --depth=1 origin "$GITHUB_SHA"
           git checkout --detach FETCH_HEAD
           actual=$(git rev-parse HEAD)
           if [[ "$actual" != "$GITHUB_SHA" ]]; then
@@ -583,7 +583,6 @@ jobs:
     if: false # This release is Windows-only.
     name: Publish available macOS packages
     needs: [recover-desktop, publish-desktop, build-macos]
-    if: always() && !cancelled() && (needs.build-macos.result == 'success' || needs.build-macos.result == 'failure' || needs.build-macos.result == 'cancelled')
     runs-on: ubuntu-24.04
     permissions:
       contents: write
