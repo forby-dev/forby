@@ -66,7 +66,7 @@ jobs:
             exit 1
           fi
           mkdir -p release/publish
-          cp "release/windows/$win" "release/linux/$linux" release/publish/
+          cp "release/$win" "release/$linux" release/publish/
           cd release/publish
           sha256sum "$win" "$linux" > SHA256SUMS.txt
           gh release create "v$version" "$win" "$linux" SHA256SUMS.txt \
