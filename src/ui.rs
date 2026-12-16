@@ -853,7 +853,7 @@ impl State {
                 return Some(Effect::Confirm {
                     message: "Закрыть zapret?".into(),
                     detail: Some(
-                        "В фоне запущен zapret (github.com/Flowseal/zapret-discord-youtube). Он может конфликтовать с VPN.",
+                        "В фоне запущен zapret. Он может конфликтовать с VPN.",
                     ),
                     label: "Закрыть zapret",
                     action: Box::new(Action::StopZapret),
