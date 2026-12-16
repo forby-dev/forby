@@ -611,7 +611,7 @@ impl Forby {
                         .text_size(typography::BODY)
                         .text_center()
                         .text_color(rgb(p.muted_text))
-                        .child("Скопируйте ссылку у вашего VPN-провайдера."),
+                        .child("Скопируйте ссылку у вашего VPN-провайдера или vless://-ссылку."),
                 ),
         )
         .child(self.import_button(false, cx))

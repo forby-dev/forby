@@ -14,7 +14,7 @@ impl Forby {
                     .items_center()
                     .justify_center()
                     .text_color(rgb(p.muted_text))
-                    .child("Скопируйте ссылку провайдера и добавьте её из буфера обмена."),
+                    .child("Скопируйте ссылку провайдера или vless://-ссылку и добавьте её из буфера обмена."),
             );
         }
         let list = div()

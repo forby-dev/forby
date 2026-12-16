@@ -647,7 +647,8 @@ impl State {
             Action::Import(url) if self.can_edit() => {
                 if url.trim().is_empty() {
                     self.feedback = Some((
-                        "В буфере нет текста. Скопируйте ссылку на подписку.".into(),
+                        "В буфере нет текста. Скопируйте ссылку на подписку или vless://-ссылку."
+                            .into(),
                         true,
                     ));
                     return None;

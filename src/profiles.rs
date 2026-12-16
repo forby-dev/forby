@@ -599,7 +599,7 @@ fn subscription_request(
 ) -> ureq::RequestBuilder<ureq::typestate::WithoutBody> {
     let mut request = agent
         .get(address.as_str())
-        .header("Accept", "application/json")
+        .header("Accept", "application/json, text/plain, */*")
         .header("User-Agent", concat!("Forby/", env!("CARGO_PKG_VERSION")))
         .header("x-hwid", hwid)
         .header("x-device-os", device.os);
@@ -618,19 +618,36 @@ fn subscription_request(
     request
 }
 
-fn download(value: &str, hwid: &str) -> Result<(Subscription, Sources, Categories)> {
-    let url = normalize_url(value)?;
-    let agent = ureq::Agent::config_builder()
-        .proxy(None)
-        .max_redirects(0)
-        .http_status_as_error(false)
-        .timeout_global(Some(std::time::Duration::from_secs(12)))
-        .build()
-        .new_agent();
-    let device = device_info();
-    let mut address = url.clone();
+fn fallback_urls(url: &Url) -> Vec<Url> {
+    let mut urls = vec![url.clone()];
+    if let Some(base) = url.path().strip_suffix("/json") {
+        let mut fallback = url.clone();
+        fallback.set_path(if base.is_empty() { "/" } else { base });
+        if fallback != *url {
+            urls.push(fallback);
+        }
+    }
+    urls
+}
+
+struct Fetched {
+    body: Vec<u8>,
+    details: SubscriptionDetails,
+    next_refresh: Option<u64>,
+    sources: Sources,
+    categories: Categories,
+}
+
+fn fetch_subscription(
+    agent: &ureq::Agent,
+    address: &Url,
+    original: &Url,
+    hwid: &str,
+    device: &DeviceInfo,
+) -> Result<Fetched> {
+    let mut address = address.clone();
     for _ in 0..4 {
-        let response = subscription_request(&agent, &address, hwid, &device)
+        let response = subscription_request(agent, &address, hwid, device)
             .call()
             .map_err(|_| anyhow::anyhow!("Не удалось получить подписку по HTTPS"))?;
         let header = |name: &str| response.headers().get(name)?.to_str().ok();
@@ -649,7 +666,7 @@ fn download(value: &str, hwid: &str) -> Result<(Subscription, Sources, Categorie
                 .join(location)
                 .map_err(|_| anyhow::anyhow!("Некорректное перенаправление подписки"))?;
             ensure!(
-                next.origin() == url.origin()
+                next.origin() == original.origin()
                     && next.username().is_empty()
                     && next.password().is_none(),
                 "Панель перенаправила на другой сервер. Вставьте прямую HTTPS-ссылку подписки"
@@ -663,54 +680,156 @@ fn download(value: &str, hwid: &str) -> Result<(Subscription, Sources, Categorie
             .update_hours
             .and_then(|hours| refresh_at(fetched_at, hours));
         let (sources, categories) = Sources::from_routing(header("routing"));
-        let mut bytes = Vec::new();
+        let mut body = Vec::new();
         response
             .into_body()
             .into_reader()
             .take(MAX_RESPONSE as u64 + 1)
-            .read_to_end(&mut bytes)
+            .read_to_end(&mut body)
             .map_err(|_| anyhow::anyhow!("Не удалось прочитать ответ сервера подписки"))?;
-        ensure!(bytes.len() <= MAX_RESPONSE, "Ответ подписки больше 8 МБ");
-        let body: Value = serde_json::from_slice(&bytes)
-            .map_err(|_| anyhow::anyhow!("Панель должна вернуть XRAY_JSON"))?;
-        let configurations = match body {
-            Value::Array(values) => values,
-            value => vec![value],
+        ensure!(body.len() <= MAX_RESPONSE, "Ответ подписки больше 8 МБ");
+        return Ok(Fetched {
+            body,
+            details,
+            next_refresh,
+            sources,
+            categories,
+        });
+    }
+    bail!("Слишком много перенаправлений подписки")
+}
+
+fn parse_json_profiles(body: &[u8]) -> Result<Vec<Profile>> {
+    let body: Value = serde_json::from_slice(body)
+        .map_err(|_| anyhow::anyhow!("Панель должна вернуть XRAY_JSON"))?;
+    let configurations = match body {
+        Value::Array(values) => values,
+        value => vec![value],
+    };
+    let profiles: Vec<_> = configurations
+        .into_iter()
+        .enumerate()
+        .map(|(index, config)| {
+            let name = config
+                .get("remarks")
+                .and_then(Value::as_str)
+                .map(|name| crate::vless::clean_name(name))
+                .filter(|name: &String| !name.is_empty())
+                .unwrap_or_else(|| format!("Профиль {}", index + 1));
+            Profile { name, config }
+        })
+        .collect();
+    ensure!(!profiles.is_empty(), "Подписка не содержит профилей");
+    Ok(profiles)
+}
+
+fn decode_subscription_text(text: &str) -> Result<String> {
+    let compact: String = text.chars().filter(|ch| !ch.is_whitespace()).collect();
+    let bytes = decode_header(&compact).context("Не удалось декодировать ответ подписки")?;
+    String::from_utf8(bytes).context("Ответ подписки не является текстом UTF-8")
+}
+
+fn parse_uri_profiles(body: &[u8]) -> Result<Vec<Profile>> {
+    let text = std::str::from_utf8(body).context("Ответ подписки не является текстом UTF-8")?;
+    let text = text.trim_start_matches('\u{feff}').trim();
+    ensure!(!text.is_empty(), "Подписка не содержит профилей");
+    let decoded;
+    let text = if text.contains("://") {
+        text
+    } else {
+        decoded = decode_subscription_text(text)?;
+        decoded.as_str()
+    };
+    let text = text.trim_start_matches('\u{feff}').trim();
+    let mut profiles = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        let Some((scheme, _)) = line.split_once("://") else {
+            continue;
         };
-        let profiles: Vec<_> = configurations
-            .into_iter()
-            .enumerate()
-            .map(|(index, config)| {
-                let name = config
-                    .get("remarks")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|name| !name.is_empty())
-                    .map(|name| {
-                        name.chars()
-                            .filter(|ch| !ch.is_control())
-                            .take(120)
-                            .collect()
-                    })
-                    .filter(|name: &String| !name.is_empty())
-                    .unwrap_or_else(|| format!("Профиль {}", index + 1));
-                Profile { name, config }
-            })
-            .collect();
-        ensure!(!profiles.is_empty(), "Подписка не содержит профилей");
+        if !scheme.eq_ignore_ascii_case("vless") {
+            continue;
+        }
+        if let Ok((name, config)) = crate::vless::parse_uri(line) {
+            profiles.push(Profile { name, config });
+        }
+    }
+    ensure!(
+        !profiles.is_empty(),
+        "В подписке не найдены ссылки vless://"
+    );
+    Ok(profiles)
+}
+
+fn parse_subscription_profiles(body: &[u8]) -> Result<Vec<Profile>> {
+    let body = body.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(body);
+    match serde_json::from_slice::<Value>(body) {
+        Ok(_) => parse_json_profiles(body),
+        Err(_) => parse_uri_profiles(body),
+    }
+}
+
+fn download(value: &str, hwid: &str) -> Result<(Subscription, Sources, Categories)> {
+    let trimmed = value.trim();
+    let is_vless = trimmed
+        .split_once("://")
+        .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("vless"));
+    if is_vless {
+        let (name, config) = crate::vless::parse_uri(trimmed)?;
+        let details = SubscriptionDetails {
+            title: Some(name.clone()),
+            ..SubscriptionDetails::default()
+        };
         return Ok((
             Subscription {
-                url: url.into(),
-                profiles,
-                next_refresh,
+                url: trimmed.to_owned(),
+                profiles: vec![Profile { name, config }],
+                next_refresh: None,
                 geodata: None,
                 details,
             },
-            sources,
-            categories,
+            Sources::default(),
+            Categories::default(),
         ));
     }
-    bail!("Слишком много перенаправлений подписки")
+    let url = normalize_url(value)?;
+    let agent = ureq::Agent::config_builder()
+        .proxy(None)
+        .max_redirects(0)
+        .http_status_as_error(false)
+        .timeout_global(Some(std::time::Duration::from_secs(12)))
+        .build()
+        .new_agent();
+    let device = device_info();
+    let mut last_error = None;
+    for address in fallback_urls(&url) {
+        let fetched = match fetch_subscription(&agent, &address, &url, hwid, &device) {
+            Ok(fetched) => fetched,
+            Err(error) => {
+                last_error = Some(error);
+                continue;
+            }
+        };
+        let profiles = match parse_subscription_profiles(&fetched.body) {
+            Ok(profiles) => profiles,
+            Err(error) => {
+                last_error = Some(error);
+                continue;
+            }
+        };
+        return Ok((
+            Subscription {
+                url: url.to_string(),
+                profiles,
+                next_refresh: fetched.next_refresh,
+                geodata: None,
+                details: fetched.details,
+            },
+            fetched.sources,
+            fetched.categories,
+        ));
+    }
+    Err(last_error.unwrap_or_else(|| anyhow::anyhow!("Не удалось получить подписку по HTTPS")))
 }
 
 #[cfg(test)]
@@ -1010,6 +1129,64 @@ mod tests {
         }))?;
         assert_eq!(saved.next_refresh, Some(42));
         assert!(saved.details == SubscriptionDetails::default());
+        Ok(())
+    }
+
+    #[test]
+    fn direct_vless_link_creates_a_subscription_without_network() -> Result<()> {
+        let link = " vless://11111111-2222-3333-4444-555555555555@example.com:443?security=tls&sni=example.com&type=ws&path=%2Fws#Мой сервер ";
+        let (subscription, sources, categories) = download(link, "device-test")?;
+        assert_eq!(
+            subscription.url,
+            "vless://11111111-2222-3333-4444-555555555555@example.com:443?security=tls&sni=example.com&type=ws&path=%2Fws#Мой сервер"
+        );
+        assert_eq!(subscription.profiles.len(), 1);
+        assert_eq!(subscription.profiles[0].name, "Мой сервер");
+        assert_eq!(subscription.details.title.as_deref(), Some("Мой сервер"));
+        assert_eq!(subscription.next_refresh, None);
+        assert!(sources == Sources::default());
+        assert_eq!(categories, Categories::default());
+        Ok(())
+    }
+
+    #[test]
+    fn subscription_body_accepts_json_and_vless_lists() -> Result<()> {
+        let json = br#"[{"remarks":"JSON server","outbounds":[{"protocol":"freedom"}]}]"#;
+        let profiles = parse_subscription_profiles(json)?;
+        assert_eq!(profiles.len(), 1);
+        assert_eq!(profiles[0].name, "JSON server");
+
+        let lines = "\u{feff}vless://11111111-2222-3333-4444-555555555555@first.example:443?security=tls&sni=first.example#First\r\nvmess://ignored\r\nvless://bad\r\nvless://11111111-2222-3333-4444-555555555555@second.example:8443?type=ws&path=%2Fws#Second\n";
+        let plain = parse_subscription_profiles(lines.as_bytes())?;
+        assert_eq!(plain.len(), 2);
+        assert_eq!(plain[0].name, "First");
+        assert_eq!(plain[1].name, "Second");
+        assert_eq!(
+            plain[1].config["outbounds"][0]["streamSettings"]["network"],
+            "ws"
+        );
+
+        let padded = general_purpose::STANDARD.encode(lines);
+        assert_eq!(parse_subscription_profiles(padded.as_bytes())?.len(), 2);
+        let unpadded = general_purpose::URL_SAFE_NO_PAD.encode(lines.replace('\u{feff}', ""));
+        assert_eq!(parse_subscription_profiles(unpadded.as_bytes())?.len(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn plain_subscription_falls_back_from_json_path_to_original_url() -> Result<()> {
+        let normalized = normalize_url("https://example.invalid/sub/token?token=1&x=two")?;
+        assert_eq!(
+            normalized.as_str(),
+            "https://example.invalid/sub/token/json?token=1&x=two"
+        );
+        let urls = fallback_urls(&normalized);
+        assert_eq!(urls.len(), 2);
+        assert_eq!(
+            urls[1].as_str(),
+            "https://example.invalid/sub/token?token=1&x=two"
+        );
+        assert_eq!(urls[0], normalized);
         Ok(())
     }
 

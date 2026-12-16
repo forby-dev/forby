@@ -9,6 +9,7 @@ mod profiles;
 mod statistics;
 #[cfg(not(target_os = "android"))]
 mod ui;
+mod vless;
 mod worker;
 
 #[cfg(not(target_os = "android"))]
