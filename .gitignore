@@ -26,3 +26,4 @@ rustc-ice-*.txt
 /.build/
 /dist/
 /xray/
+opencode.json

@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -127,7 +127,12 @@ struct Helper {
 impl Helper {
     fn ready(mut stream: BufReader<TcpStream>) -> Result<Self> {
         // Legacy services reply with Ok and treat any additional byte as a stop.
-        let statistics = read_reply(&mut stream)?.is_some();
+        let statistics = match read_reply(&mut stream)? {
+            Reply::Ok(()) => false,
+            Reply::Requests(_) => true,
+            Reply::Err(message) => return Err(anyhow::Error::msg(message)),
+            Reply::Connections(_) => bail!("Некорректный ответ сетевого процесса"),
+        };
         stream
             .get_ref()
             .set_read_timeout(Some(Duration::from_secs(2)))?;
@@ -144,16 +149,34 @@ impl Helper {
         if !self.statistics {
             return Ok(false);
         }
+        match self.request(b"?")? {
+            Reply::Requests(requests) => counts.add(requests),
+            Reply::Err(message) => return Err(anyhow::Error::msg(message)),
+            _ => bail!("Нет статистики сетевого процесса"),
+        }
+        Ok(true)
+    }
+
+    // Only helpers bundled with this build hear `c`: legacy ones stop on it.
+    #[cfg(not(windows))]
+    fn connections(&mut self) -> Result<usize> {
+        match self.request(b"c")? {
+            Reply::Connections(Some(count)) => Ok(count),
+            Reply::Err(message) => Err(anyhow::Error::msg(message)),
+            _ => bail!("Сетевой процесс не сообщает число соединений"),
+        }
+    }
+
+    fn request(&mut self, command: &[u8]) -> Result<Reply> {
         let stream = &mut self.stream;
         stream.get_ref().set_nonblocking(false)?;
         let reply = stream
             .get_mut()
-            .write_all(b"?")
+            .write_all(command)
             .map_err(anyhow::Error::from)
             .and_then(|_| read_reply(stream));
         stream.get_ref().set_nonblocking(true)?;
-        counts.add(reply?.context("Нет статистики сетевого процесса")?);
-        Ok(true)
+        reply
     }
 
     fn stop(mut self, counts: &mut Counts) -> Result<()> {
@@ -162,10 +185,14 @@ impl Helper {
         socket.set_read_timeout(Some(Duration::from_secs(10)))?;
         let _ = socket.shutdown(std::net::Shutdown::Write);
         // A final batch precedes the normal stop/error reply, including on a core failure.
-        while let Some(requests) = read_reply(&mut self.stream)? {
-            counts.add(requests);
+        loop {
+            match read_reply(&mut self.stream)? {
+                Reply::Requests(requests) => counts.add(requests),
+                Reply::Ok(()) => return Ok(()),
+                Reply::Err(message) => return Err(anyhow::Error::msg(message)),
+                Reply::Connections(_) => {}
+            }
         }
-        Ok(())
     }
 }
 
@@ -227,6 +254,18 @@ impl Session {
                 Ok(true)
             }
             Running::Elevated(helper) => helper.collect(counts),
+        }
+    }
+
+    pub fn connections(&mut self) -> Result<usize> {
+        match &mut self.inner {
+            Running::Local(core) => core.connections(),
+            // The Windows TUN service runs Xray as its child, so the table is
+            // filtered by the executable name instead of a known pid.
+            #[cfg(windows)]
+            Running::Elevated(_) => crate::platform::established_connections(None),
+            #[cfg(not(windows))]
+            Running::Elevated(helper) => helper.connections(),
         }
     }
 
@@ -416,6 +455,7 @@ fn serve_helper(stream: &mut TcpStream, mode: Mode) -> Result<()> {
         let mut command = [0];
         match stream.read(&mut command) {
             Ok(1) if statistics && command == *b"?" => send_requests(stream, core.take_requests())?,
+            Ok(1) if command == *b"c" => send_connections(stream, core.connections().ok())?,
             Ok(_) => break,
             Err(error)
                 if matches!(
@@ -443,6 +483,7 @@ enum Reply {
     Ok(()),
     Err(String),
     Requests(Counts),
+    Connections(Option<usize>),
 }
 
 fn send_requests(stream: &mut TcpStream, counts: Counts) -> Result<()> {
@@ -452,19 +493,21 @@ fn send_requests(stream: &mut TcpStream, counts: Counts) -> Result<()> {
     Ok(())
 }
 
-fn read_reply(stream: &mut impl BufRead) -> Result<Option<Counts>> {
+fn send_connections(stream: &mut TcpStream, count: Option<usize>) -> Result<()> {
+    let mut line = serde_json::to_vec(&Reply::Connections(count))?;
+    line.push(b'\n');
+    stream.write_all(&line)?;
+    Ok(())
+}
+
+fn read_reply(stream: &mut impl BufRead) -> Result<Reply> {
     let mut line = String::new();
     ensure!(
         stream.take(MAX_REPLY).read_line(&mut line)? != 0,
         "Сетевой процесс завершился без подтверждения"
     );
     ensure!(line.ends_with('\n'), "Неполный ответ сетевого процесса");
-    match serde_json::from_str(&line).context("Некорректный ответ сетевого процесса")?
-    {
-        Reply::Ok(()) => Ok(None),
-        Reply::Err(message) => Err(anyhow::Error::msg(message)),
-        Reply::Requests(counts) => Ok(Some(counts)),
-    }
+    serde_json::from_str(&line).context("Некорректный ответ сетевого процесса")
 }
 
 #[cfg(test)]
@@ -526,6 +569,25 @@ mod tests {
     }
 
     #[test]
+    fn connections_reply_roundtrips_through_the_helper_channel() -> Result<()> {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let client = TcpStream::connect(listener.local_addr()?)?;
+        let (mut server, _) = listener.accept()?;
+        let task = thread::spawn(move || -> Result<()> {
+            send_connections(&mut server, Some(12))?;
+            send_connections(&mut server, None)
+        });
+        let mut reader = BufReader::new(client);
+        assert!(matches!(
+            read_reply(&mut reader)?,
+            Reply::Connections(Some(12))
+        ));
+        assert!(matches!(read_reply(&mut reader)?, Reply::Connections(None)));
+        task.join().unwrap()?;
+        Ok(())
+    }
+
+    #[test]
     fn accepts_legacy_helper_ready_and_preserves_a_buffered_failure() -> Result<()> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         let client = TcpStream::connect(listener.local_addr()?)?;
@@ -573,7 +635,10 @@ mod tests {
         )?;
         socket.set_read_timeout(Some(Duration::from_secs(2)))?;
         socket.write_all(&[1])?;
-        assert!(read_reply(&mut BufReader::new(socket))?.is_none());
+        assert!(matches!(
+            read_reply(&mut BufReader::new(socket))?,
+            Reply::Ok(())
+        ));
         helper.join().expect("helper thread panicked")?;
         Ok(())
     }
@@ -599,7 +664,10 @@ mod tests {
             Instant::now() + Duration::from_secs(2),
         )?;
         socket.set_read_timeout(Some(Duration::from_secs(2)))?;
-        assert!(read_reply(&mut BufReader::new(socket))?.is_none());
+        assert!(matches!(
+            read_reply(&mut BufReader::new(socket))?,
+            Reply::Ok(())
+        ));
         helper.join().expect("helper thread panicked")?;
         Ok(())
     }

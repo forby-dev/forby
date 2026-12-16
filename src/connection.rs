@@ -120,6 +120,11 @@ impl Core {
         std::mem::take(&mut *self.output.requests.lock().unwrap())
     }
 
+    #[cfg(not(target_os = "android"))]
+    fn connections(&self) -> Result<usize> {
+        platform::established_connections(Some(self.child.id()))
+    }
+
     fn finish(&mut self, counts: &mut Counts) -> Result<()> {
         let failed = !self.running();
         self.stop();

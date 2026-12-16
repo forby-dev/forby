@@ -47,6 +47,9 @@ use crate::config::{HTTP_ADDRESS, Mode};
 
 use super::DeviceInfo;
 
+mod connections;
+pub(crate) use connections::established_connections;
+
 mod tun_service;
 pub use tun_service::{helper_listener, start_tun_service, tun_service_command};
 

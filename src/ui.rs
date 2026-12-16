@@ -198,6 +198,7 @@ struct State {
     busy: bool,
     pinging: bool,
     ping_target: Option<ServerTarget>,
+    connections: Option<usize>,
     closing: bool,
 }
 
@@ -228,6 +229,7 @@ impl Default for State {
             busy: false,
             pinging: false,
             ping_target: None,
+            connections: None,
             closing: false,
         }
     }
@@ -509,6 +511,9 @@ impl State {
     }
 
     fn finish_connection(&mut self, network: Network, failed: bool) -> Option<Command> {
+        if !matches!(network, Network::Online { .. }) {
+            self.connections = None;
+        }
         self.network = network;
         let completed = self.connection_request.take()?;
         if self.closing {
@@ -781,6 +786,7 @@ impl State {
         self.connection_request = None;
         self.want_online = false;
         self.connection_error = None;
+        self.connections = None;
         self.network = Network::Offline;
         Some(Effect::Alert(message))
     }
@@ -809,6 +815,7 @@ impl State {
             Event::RemovalFinished => self.removing = false,
             Event::Interrupted => {
                 self.network = Network::Offline;
+                self.connections = None;
                 if !self.connection_pending() {
                     self.want_online = false;
                     self.connection_error = Some("Соединение прервано");
@@ -852,9 +859,7 @@ impl State {
             Event::ZapretRunning(true) if !self.closing => {
                 return Some(Effect::Confirm {
                     message: "Закрыть zapret?".into(),
-                    detail: Some(
-                        "В фоне запущен zapret. Он может конфликтовать с VPN.",
-                    ),
+                    detail: Some("В фоне запущен zapret. Он может конфликтовать с VPN."),
                     label: "Закрыть zapret",
                     action: Box::new(Action::StopZapret),
                 });
@@ -951,6 +956,7 @@ impl State {
                 }
             }
             Event::PreferredMode(mode) => self.mode = mode,
+            Event::Connections(count) => self.connections = count,
             Event::AutoConnecting => {
                 let target = self.connection_target()?;
                 self.want_online = true;
@@ -959,6 +965,9 @@ impl State {
             Event::Network(network) => {
                 if !self.connection_pending() {
                     self.want_online = matches!(network, Network::Online { .. });
+                    if !self.want_online {
+                        self.connections = None;
+                    }
                     self.network = network;
                     self.connection_error = None;
                 }
@@ -1195,10 +1204,9 @@ mod tests {
             panic!("expected zapret confirmation")
         };
         assert_eq!(message, "Закрыть zapret?");
-        assert!(
-            detail
-                .unwrap()
-                .contains("github.com/Flowseal/zapret-discord-youtube")
+        assert_eq!(
+            detail.as_deref(),
+            Some("В фоне запущен zapret. Он может конфликтовать с VPN.")
         );
         assert_eq!(label, "Закрыть zapret");
         assert!(matches!(*action, Action::StopZapret));
@@ -2250,5 +2258,22 @@ mod tests {
             true,
         );
         assert!(requests.try_recv().is_err());
+    }
+
+    #[test]
+    fn connections_follow_the_session_lifetime() {
+        let (worker, _requests) = mpsc::channel();
+        let mut state = State::default();
+        assert!(state.apply(Event::Connections(Some(7)), &worker).is_none());
+        assert_eq!(state.connections, Some(7));
+        assert!(state.apply(Event::Interrupted, &worker).is_none());
+        assert_eq!(state.connections, None);
+        assert!(state.apply(Event::Connections(Some(3)), &worker).is_none());
+        assert!(
+            state
+                .apply(Event::Network(Network::Offline), &worker)
+                .is_none()
+        );
+        assert_eq!(state.connections, None);
     }
 }

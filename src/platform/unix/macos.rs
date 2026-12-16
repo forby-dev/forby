@@ -228,3 +228,90 @@ pub fn elevation_command(exe: &Path, port: &str, token: &str, mode: &str) -> Res
     command.args(["-e", &script]);
     Ok(command)
 }
+
+const XRAY_BINARY: &str = "xray";
+
+/// Counts established TCP sockets of Xray that reach a non-loopback peer.
+///
+/// `lsof` needs the same rights as the process owner. The elevated helper runs
+/// as root and inspects its own child, so both modes can be counted.
+pub(crate) fn established_connections(pid: Option<u32>) -> Result<usize> {
+    let pids = match pid {
+        Some(pid) => vec![pid.to_string()],
+        None => xray_pids()?,
+    };
+    if pids.is_empty() {
+        return Ok(0);
+    }
+    let output = Command::new("/usr/sbin/lsof")
+        .args(["-nP", "-a", "-iTCP", "-sTCP:ESTABLISHED", "-F", "n", "-p"])
+        .arg(pids.join(","))
+        .output()
+        .context("Не удалось запустить lsof")?;
+    // Exit status 1 means that no socket matched the filter.
+    ensure!(
+        matches!(output.status.code(), Some(0 | 1)),
+        "Не удалось получить список соединений Xray"
+    );
+    Ok(count_established(&String::from_utf8_lossy(&output.stdout)))
+}
+
+fn xray_pids() -> Result<Vec<String>> {
+    let output = Command::new("/bin/ps")
+        .args(["-axo", "pid=,comm="])
+        .output()
+        .context("Не удалось получить список процессов")?;
+    ensure!(
+        output.status.success(),
+        "Не удалось получить список процессов"
+    );
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| {
+            let (pid, command) = line.trim().split_once(' ')?;
+            let name = Path::new(command.trim()).file_name()?.to_str()?;
+            (name == XRAY_BINARY).then(|| pid.to_owned())
+        })
+        .collect())
+}
+
+fn count_established(listing: &str) -> usize {
+    listing
+        .lines()
+        .filter(|line| {
+            let Some(target) = line.strip_prefix('n') else {
+                return false;
+            };
+            let Some((_local, remote)) = target.split_once("->") else {
+                return false;
+            };
+            !remote_loopback(remote)
+        })
+        .count()
+}
+
+fn remote_loopback(remote: &str) -> bool {
+    // lsof -nP prints host:port and keeps brackets around IPv6 addresses.
+    let host = match remote.strip_prefix('[') {
+        Some(rest) => rest.split(']').next().unwrap_or(""),
+        None => remote.rsplit_once(':').map_or(remote, |(host, _)| host),
+    };
+    host == "localhost" || host.starts_with("127.") || host == "::1"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counts_only_established_external_sockets() {
+        let listing = "\
+n192.168.1.5:50000->1.1.1.1:443
+n127.0.0.1:60000->127.0.0.1:8080
+n[fd00::1]:50001->[2001:4860:4860::8888]:443
+n[::1]:50002->[::1]:1080
+n127.0.0.1:60001
+";
+        assert_eq!(count_established(listing), 2);
+    }
+}

@@ -40,6 +40,20 @@ impl ConnectionStatus {
     }
 }
 
+fn connections_counter(count: usize) -> impl IntoElement {
+    div()
+        .flex_shrink_0()
+        .text_size(px(13.))
+        .font_family(typography::MONO)
+        .text_color(rgb(palette::current().muted_text))
+        .whitespace_nowrap()
+        .id("connections")
+        .role(Role::Status)
+        .aria_label(format!("Открытые TCP-соединения с сервером: {count}"))
+        .tooltip(control::hint("Открытые TCP-соединения Xray с сервером"))
+        .child(format!("{count} соед."))
+}
+
 impl Forby {
     pub(super) fn connection(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = palette::current();
@@ -146,7 +160,10 @@ impl Forby {
                         .items_center()
                         .gap(space::MD)
                         .child(button)
-                        .child(ping),
+                        .child(ping)
+                        .when_some(state.connections, |row, count| {
+                            row.child(connections_counter(count))
+                        }),
                 )
             })
     }

@@ -159,6 +159,8 @@ pub enum Event {
     },
     PreferredMode(Mode),
     #[cfg(not(target_os = "android"))]
+    Connections(Option<usize>),
+    #[cfg(not(target_os = "android"))]
     AutoConnecting,
     Network(Network),
     #[cfg(not(target_os = "android"))]
@@ -271,6 +273,8 @@ pub fn start(
             real_ping: RealPing::default(),
             #[cfg(not(target_os = "android"))]
             single_ping: None,
+            #[cfg(not(target_os = "android"))]
+            connections: None,
             emit,
         };
         let mode = worker.store.preferred_mode();
@@ -320,6 +324,8 @@ struct Worker<F> {
     real_ping: RealPing,
     #[cfg(not(target_os = "android"))]
     single_ping: Option<(ServerTarget, profiles::PingType)>,
+    #[cfg(not(target_os = "android"))]
+    connections: Option<usize>,
     emit: F,
 }
 
@@ -344,6 +350,8 @@ impl<F: Fn(Event)> Worker<F> {
                     .collect_statistics()
                     .unwrap_or(Some("Нет ответа от счётчиков Xray."));
                 self.publish_statistics(false, warning);
+                #[cfg(not(target_os = "android"))]
+                self.publish_connections();
             } else if self.session.is_none() && self.statistics.write_failed {
                 self.publish_statistics(false, None);
             }
@@ -614,6 +622,18 @@ impl<F: Fn(Event)> Worker<F> {
     fn publish_statistics(&mut self, flush: bool, warning: Option<&'static str>) {
         if let Some(snapshot) = self.statistics.update(flush, warning) {
             self.send(Event::Statistics(snapshot));
+        }
+    }
+
+    #[cfg(not(target_os = "android"))]
+    fn publish_connections(&mut self) {
+        let value = self
+            .session
+            .as_mut()
+            .and_then(|active| active.session.connections().ok());
+        if self.connections != value {
+            self.connections = value;
+            self.send(Event::Connections(value));
         }
     }
 
@@ -1086,6 +1106,11 @@ impl<F: Fn(Event)> Worker<F> {
     }
 
     fn stop_session(&mut self) -> Result<()> {
+        #[cfg(not(target_os = "android"))]
+        if self.connections.is_some() {
+            self.connections = None;
+            self.send(Event::Connections(None));
+        }
         let Some(active) = self.session.take() else {
             self.publish_statistics(true, None);
             return Ok(());
