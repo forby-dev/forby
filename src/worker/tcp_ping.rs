@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashMap, HashSet},
     net::{SocketAddr, TcpStream, ToSocketAddrs},
     sync::atomic::{AtomicBool, Ordering},
     thread,
@@ -8,7 +8,7 @@ use std::{
 
 use serde_json::Value;
 
-use super::{PingJob, ServerTarget};
+use super::{ActivePing, PingJob, ServerTarget};
 use crate::{platform::TcpRoute, profiles::Store};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -21,19 +21,9 @@ pub enum TcpLatency {
 
 #[derive(Default)]
 pub(super) struct TcpPing {
-    active: Option<ActivePing>,
+    active: Option<ActivePing<Endpoint, Vec<Endpoint>>>,
     results: HashMap<Endpoint, Option<u64>>,
     route: Option<TcpRoute>,
-}
-
-struct ActivePing {
-    revision: u64,
-    endpoints: Vec<Endpoint>,
-    rows: VecDeque<(usize, usize, Vec<Endpoint>)>,
-    job: PingJob,
-    measured: HashMap<Endpoint, Option<u64>>,
-    reveal_at: Instant,
-    partial: bool,
 }
 
 pub(super) enum PingProgress {
@@ -54,15 +44,7 @@ impl TcpPing {
         let Some(active) = self.active.take() else {
             return false;
         };
-        let mut measured = active.measured;
-        for (index, latency) in active.job.results.try_iter() {
-            measured.insert(active.endpoints[index].clone(), latency);
-        }
-        if active.partial {
-            self.results.extend(measured);
-        } else {
-            self.results = measured;
-        }
+        active.finish(&mut self.results);
         true
     }
 
@@ -70,137 +52,57 @@ impl TcpPing {
         self.route != route && self.active.take().is_some()
     }
 
-    pub(super) fn start(&mut self, store: &Store, revision: u64, route: Option<TcpRoute>) -> bool {
-        if self.running() {
-            return false;
-        }
-        let mut rows = Vec::new();
-        for (subscription, stored) in store.subscriptions().iter().enumerate() {
-            rows.extend(
-                stored
-                    .profiles
-                    .iter()
-                    .enumerate()
-                    .map(|(row, profile)| (subscription, row, endpoints(&profile.config))),
-            );
-        }
-        if let Some((selected, _)) = store.selected_position() {
-            rows.sort_by_key(|(subscription, _, _)| *subscription != selected);
-        }
-        let mut seen = HashSet::new();
-        let endpoints: Vec<_> = rows
-            .iter()
-            .flat_map(|(_, _, targets)| targets.iter().cloned())
-            .filter(|target| seen.insert(target.clone()))
-            .collect();
-        if endpoints.is_empty() {
-            return false;
-        }
-        let job = PingJob::start(endpoints.clone(), 4, move |endpoint, cancel| {
-            endpoint.measure(route, cancel)
-        });
-        self.route = route;
-        self.active = Some(ActivePing {
-            revision,
-            endpoints,
-            rows: rows.into(),
-            job,
-            measured: HashMap::new(),
-            reveal_at: Instant::now(),
-            partial: false,
-        });
-        true
-    }
-
-    pub(super) fn start_target(
+    pub(super) fn start(
         &mut self,
         store: &Store,
         revision: u64,
-        target: ServerTarget,
+        target: Option<ServerTarget>,
         route: Option<TcpRoute>,
     ) -> bool {
         if self.running() {
             return false;
         }
-        let Some(profile) = store
-            .subscriptions()
-            .get(target.subscription)
-            .and_then(|sub| sub.profiles.get(target.row))
-        else {
-            return false;
-        };
-        let profile_endpoints = endpoints(&profile.config);
-        if profile_endpoints.is_empty() {
-            return false;
-        }
+        let rows = super::ping_rows(store, target, |_, profile| endpoints(&profile.config));
         let mut seen = HashSet::new();
-        let measured: Vec<_> = profile_endpoints
+        let endpoints: Vec<_> = rows
             .iter()
-            .filter(|endpoint| seen.insert((*endpoint).clone()))
+            .flat_map(|(_, _, targets)| targets.iter())
+            .filter(|target| seen.insert(*target))
             .cloned()
             .collect();
-        let job = PingJob::start(measured.clone(), 1, move |endpoint, cancel| {
-            endpoint.measure(route, cancel)
-        });
+        if endpoints.is_empty() {
+            return false;
+        }
+        let job = PingJob::start(
+            endpoints.clone(),
+            if target.is_some() { 1 } else { 4 },
+            move |endpoint, cancel| endpoint.measure(route, cancel),
+        );
         self.route = route;
         self.active = Some(ActivePing {
             revision,
-            endpoints: measured,
-            rows: VecDeque::from([(target.subscription, target.row, profile_endpoints)]),
+            keys: endpoints,
+            rows: rows.into(),
             job,
             measured: HashMap::new(),
             reveal_at: Instant::now(),
-            partial: true,
+            partial: target.is_some(),
         });
         true
     }
 
     pub(super) fn advance(&mut self, revision: u64) -> Option<PingProgress> {
-        const REVEAL_INTERVAL: Duration = Duration::from_millis(20);
-
-        let active = self.active.as_mut()?;
-        let just_finished = active.job.take_result().is_some();
-        for (index, latency) in active.job.results.try_iter() {
-            active
-                .measured
-                .insert(active.endpoints[index].clone(), latency);
-        }
-        if just_finished {
-            for endpoint in &active.endpoints {
-                active.measured.entry(endpoint.clone()).or_insert(None);
-            }
-        }
-        if revision != active.revision {
-            active.rows.clear();
-        }
-        let now = Instant::now();
-        if now >= active.reveal_at
-            && active.rows.front().is_some_and(|(_, _, endpoints)| {
-                endpoints
+        ActivePing::advance(
+            &mut self.active,
+            &mut self.results,
+            revision,
+            |target, measured| {
+                target
                     .iter()
-                    .all(|endpoint| active.measured.contains_key(endpoint))
-            })
-            && let Some((subscription, row, endpoints)) = active.rows.pop_front()
-        {
-            active.reveal_at = now + REVEAL_INTERVAL;
-            return Some(PingProgress::Row {
-                subscription,
-                row,
-                latency: latency_for(&endpoints, &active.measured),
-            });
-        }
-        if active.rows.is_empty()
-            && active.job.thread.is_none()
-            && let Some(active) = self.active.take()
-        {
-            if active.partial {
-                self.results.extend(active.measured);
-            } else {
-                self.results = active.measured;
-            }
-            return Some(PingProgress::Finished);
-        }
-        None
+                    .all(|key| measured.contains_key(key))
+                    .then(|| latency_for(target, measured))
+            },
+        )
     }
 
     pub(super) fn latency(&self, profile: &Value) -> TcpLatency {
@@ -366,6 +268,7 @@ fn endpoints(profile: &Value) -> Vec<Endpoint> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::VecDeque;
     use std::{io::Read, net::TcpListener};
 
     use serde_json::json;
@@ -448,7 +351,7 @@ mod tests {
         let mut ping = TcpPing {
             active: Some(ActivePing {
                 revision: 1,
-                endpoints: targets.to_vec(),
+                keys: targets.to_vec(),
                 rows: VecDeque::new(),
                 job,
                 measured: HashMap::new(),
@@ -487,7 +390,7 @@ mod tests {
         let mut ping = TcpPing {
             active: Some(ActivePing {
                 revision: 1,
-                endpoints: vec![first.clone(), second.clone()],
+                keys: vec![first.clone(), second.clone()],
                 rows: VecDeque::from([(0, 0, vec![first]), (0, 1, vec![second])]),
                 job: PingJob {
                     cancel: Default::default(),

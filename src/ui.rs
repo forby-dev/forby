@@ -278,6 +278,15 @@ impl State {
         self.profile_row(subscription, server)
     }
 
+    fn next_expiry(&self, now: Instant) -> Option<Duration> {
+        self.measured_at
+            .values()
+            .map(|at| *at + MEASUREMENT_AGE)
+            .filter(|deadline| *deadline > now)
+            .min()
+            .map(|deadline| deadline - now)
+    }
+
     fn stale(&self, measured: Option<Instant>) -> bool {
         measured.is_some_and(|at| at.elapsed() >= MEASUREMENT_AGE)
     }
@@ -329,6 +338,19 @@ impl State {
     // A single-server ping shows progress only on that row; a full ping covers every row.
     fn checking(&self, target: ServerTarget) -> bool {
         self.pinging && self.ping_target.is_none_or(|checked| checked == target)
+    }
+
+    fn begin_server_ping(&mut self, target: ServerTarget) {
+        self.pinging = true;
+        self.ping_target = Some(target);
+        self.measured_at.remove(&target);
+        if let Some(server) = self
+            .subscriptions
+            .get_mut(target.subscription)
+            .and_then(|sub| sub.servers.get_mut(target.row))
+        {
+            server.tcp_latency = TcpLatency::Unmeasured;
+        }
     }
 
     fn can_ping_server(&self, target: ServerTarget) -> bool {
@@ -680,29 +702,11 @@ impl State {
                 }
             }
             Action::PingServer(target) if self.can_ping_server(target) => {
-                self.pinging = true;
-                self.ping_target = Some(target);
-                self.measured_at.remove(&target);
-                if let Some(server) = self
-                    .subscriptions
-                    .get_mut(target.subscription)
-                    .and_then(|sub| sub.servers.get_mut(target.row))
-                {
-                    server.tcp_latency = TcpLatency::Unmeasured;
-                }
+                self.begin_server_ping(target);
                 Command::PingServer(target)
             }
             Action::CheckServer(target) if self.can_check_server(target) => {
-                self.pinging = true;
-                self.ping_target = Some(target);
-                self.measured_at.remove(&target);
-                if let Some(server) = self
-                    .subscriptions
-                    .get_mut(target.subscription)
-                    .and_then(|sub| sub.servers.get_mut(target.row))
-                {
-                    server.tcp_latency = TcpLatency::Unmeasured;
-                }
+                self.begin_server_ping(target);
                 Command::CheckServer(target)
             }
             Action::Ping if self.pinging => Command::CancelPing,
@@ -1521,6 +1525,27 @@ mod tests {
         assert!(matches!(state.feedback, Some((_, true))));
         assert!(!state.busy);
         assert!(requests.try_recv().is_err());
+    }
+
+    #[test]
+    fn expiry_skips_stale_rows_and_stops_after_the_last_result() {
+        let mut state = State::default();
+        let now = Instant::now();
+        let later = Duration::from_secs(3);
+        assert_eq!(state.next_expiry(now), None);
+        for (row, at) in [now, now + later].into_iter().enumerate() {
+            state.measured_at.insert(
+                ServerTarget {
+                    revision: 1,
+                    subscription: 0,
+                    row,
+                },
+                at,
+            );
+        }
+        assert_eq!(state.next_expiry(now), Some(MEASUREMENT_AGE));
+        assert_eq!(state.next_expiry(now + MEASUREMENT_AGE), Some(later));
+        assert_eq!(state.next_expiry(now + MEASUREMENT_AGE + later), None);
     }
 
     #[test]

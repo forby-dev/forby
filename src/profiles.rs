@@ -292,9 +292,7 @@ impl Store {
             }
             Err(_) => bail!("Не удалось прочитать файл профилей"),
         };
-        let selection = fs::read(directory.join("selection.json"))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+        let selection = read_setting(directory.join("selection.json"));
         Ok(Self {
             directory,
             data,
@@ -348,14 +346,11 @@ impl Store {
     }
 
     pub fn preferred_mode(&self) -> Mode {
-        fs::read(self.directory.join("mode.json"))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or(if cfg!(target_os = "android") {
-                Mode::Tun
-            } else {
-                Mode::Proxy
-            })
+        read_setting(self.directory.join("mode.json")).unwrap_or(if cfg!(target_os = "android") {
+            Mode::Tun
+        } else {
+            Mode::Proxy
+        })
     }
 
     pub fn save_mode(&self, mode: Mode) -> Result<()> {
@@ -365,10 +360,7 @@ impl Store {
 
     #[cfg(not(target_os = "android"))]
     pub(crate) fn appearance(&self) -> Appearance {
-        fs::read(self.directory.join("appearance.json"))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default()
+        read_setting(self.directory.join("appearance.json")).unwrap_or_default()
     }
 
     #[cfg(not(target_os = "android"))]
@@ -379,10 +371,7 @@ impl Store {
 
     #[cfg(not(target_os = "android"))]
     pub(crate) fn startup_ping(&self) -> bool {
-        fs::read(self.directory.join("startup-ping.json"))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or(false)
+        read_setting(self.directory.join("startup-ping.json")).unwrap_or(false)
     }
 
     #[cfg(not(target_os = "android"))]
@@ -393,10 +382,7 @@ impl Store {
 
     #[cfg(not(target_os = "android"))]
     pub(crate) fn ping_type(&self) -> PingType {
-        fs::read(self.directory.join("ping-type.json"))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default()
+        read_setting(self.directory.join("ping-type.json")).unwrap_or_default()
     }
 
     #[cfg(not(target_os = "android"))]
@@ -507,26 +493,35 @@ fn write_profiles(path: &Path, data: &Data) -> Result<()> {
     write_json(path, data)
 }
 
+fn read_setting<T: serde::de::DeserializeOwned>(path: PathBuf) -> Option<T> {
+    serde_json::from_slice(&fs::read(path).ok()?).ok()
+}
+
 pub fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
-    write_atomic(path, |file| Ok(serde_json::to_writer(file, value)?))
+    write_atomic(path, |file| {
+        let mut writer = std::io::BufWriter::new(file);
+        serde_json::to_writer(&mut writer, value)?;
+        Ok(writer.flush()?)
+    })
 }
 
 fn write_atomic(path: &Path, write: impl FnOnce(&mut fs::File) -> Result<()>) -> Result<()> {
-    let temporary = path.with_extension("tmp");
+    let temporary = path.with_added_extension(format!("{}.tmp", random_token()?));
     let mut options = OpenOptions::new();
-    options.write(true).create(true).truncate(true);
+    options.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
     let mut file = options.open(&temporary)?;
-    write(&mut file)?;
-    file.flush()?;
-    file.sync_all()?;
+    let result = write(&mut file).and_then(|_| Ok(file.sync_all()?));
     drop(file);
-    fs::rename(temporary, path)?;
-    Ok(())
+    let result = result.and_then(|_| Ok(fs::rename(&temporary, path)?));
+    if result.is_err() {
+        let _ = fs::remove_file(temporary);
+    }
+    result
 }
 
 pub fn now() -> u64 {
@@ -540,7 +535,12 @@ pub fn random_token() -> Result<String> {
     let mut bytes = [0; 24];
     getrandom::fill(&mut bytes)
         .map_err(|_| anyhow::anyhow!("Генератор случайных чисел недоступен"))?;
-    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+    use std::fmt::Write as _;
+    let mut token = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        write!(token, "{byte:02x}")?;
+    }
+    Ok(token)
 }
 
 #[cfg(target_os = "android")]
@@ -835,6 +835,24 @@ fn download(value: &str, hwid: &str) -> Result<(Subscription, Sources, Categorie
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_write_preserves_settings_and_removes_partial_file() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("forby-write-{}", random_token()?));
+        fs::create_dir(&dir)?;
+        let path = dir.join("setting.json");
+        write_json(&path, &true)?;
+        let result = write_atomic(&path, |file| {
+            file.write_all(b"fal")?;
+            bail!("Ошибка записи")
+        });
+        assert!(result.is_err());
+        assert_eq!(read_setting(path.clone()), Some(true));
+        assert_eq!(fs::read_dir(&dir)?.count(), 1);
+        fs::remove_file(path)?;
+        fs::remove_dir(dir)?;
+        Ok(())
+    }
 
     #[test]
     fn subscription_request_sends_remnawave_device_headers() -> Result<()> {

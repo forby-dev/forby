@@ -1,7 +1,7 @@
 use std::{
     io,
     os::unix::process::CommandExt,
-    process::{Child, Command},
+    process::Command,
     sync::{Mutex, MutexGuard},
 };
 
@@ -35,17 +35,5 @@ pub fn configure_command(command: &mut Command, _: Option<Mode>) {
             }
             Ok(())
         });
-    }
-}
-
-pub fn graceful_stop(child: &Child, _: Mode) -> bool {
-    unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) == 0 }
-}
-
-pub struct ChildGuard;
-
-impl ChildGuard {
-    pub fn new(_: &Child) -> Result<Self> {
-        Ok(Self)
     }
 }

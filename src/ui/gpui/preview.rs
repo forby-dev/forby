@@ -239,6 +239,7 @@ fn open_preview(cx: &mut App) {
         state,
         events,
         ticker: None,
+        expiry: None,
         connected_since,
         activity,
         meter: None,

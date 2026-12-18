@@ -26,3 +26,24 @@ pub use unix::*;
 mod android;
 #[cfg(target_os = "android")]
 pub use android::*;
+
+#[cfg(unix)]
+mod child {
+    use crate::config::Mode;
+    use anyhow::Result;
+    use std::process::Child;
+    pub fn graceful_stop(child: &Child, _: Mode) -> bool {
+        // The PID belongs to the running child we own and have not yet reaped.
+        unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) == 0 }
+    }
+
+    pub struct ChildGuard;
+
+    impl ChildGuard {
+        pub fn new(_: &Child) -> Result<Self> {
+            Ok(Self)
+        }
+    }
+}
+#[cfg(unix)]
+pub use child::{ChildGuard, graceful_stop};

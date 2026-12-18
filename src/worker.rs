@@ -1189,11 +1189,22 @@ impl<F: Fn(Event)> Worker<F> {
                         servers: sub
                             .profiles
                             .iter()
-                            .map(|profile| ServerRow {
-                                name: profile.name.clone(),
-                                outbound: crate::config::outbound_description(&profile.config),
-                                tcp_latency: self.latency(index, profile),
-                                selection: self.store.profile_selection(index, profile),
+                            .map(|profile| {
+                                let selection = self.store.profile_selection(index, profile);
+                                let tcp_latency = match self.ping_type {
+                                    profiles::PingType::Tcp => {
+                                        self.tcp_ping.latency(&profile.config)
+                                    }
+                                    profiles::PingType::HttpsGet => {
+                                        self.real_ping.latency(&selection)
+                                    }
+                                };
+                                ServerRow {
+                                    name: profile.name.clone(),
+                                    outbound: crate::config::outbound_description(&profile.config),
+                                    tcp_latency,
+                                    selection,
+                                }
                             })
                             .collect(),
                     })
@@ -1205,14 +1216,7 @@ impl<F: Fn(Event)> Worker<F> {
 
     #[cfg(not(target_os = "android"))]
     fn start_ping(&mut self) {
-        let started = match self.ping_type {
-            profiles::PingType::Tcp => {
-                let route = self.tcp_ping_route();
-                self.tcp_ping.start(&self.store, self.revision, route)
-            }
-            profiles::PingType::HttpsGet => self.real_ping.start(&self.store, self.revision),
-        };
-        if started {
+        if self.launch_ping(self.ping_type, None) {
             self.send(Event::TcpPingStarted);
         } else if !self.tcp_ping.running() && !self.real_ping.running() {
             self.publish_latencies();
@@ -1221,36 +1225,31 @@ impl<F: Fn(Event)> Worker<F> {
 
     #[cfg(not(target_os = "android"))]
     fn start_server_ping(&mut self, target: ServerTarget, ping_type: profiles::PingType) {
-        if target.revision != self.revision
-            || self.single_ping.is_some()
-            || self.tcp_ping.running()
-            || self.real_ping.running()
+        if target.revision == self.revision
+            && self.single_ping.is_none()
+            && !self.tcp_ping.running()
+            && !self.real_ping.running()
+            && self.launch_ping(ping_type, Some(target))
         {
-            self.send(Event::ServerPinged {
-                target,
-                latency: TcpLatency::Unmeasured,
-            });
-            return;
-        }
-        let started = match ping_type {
-            profiles::PingType::Tcp => self.tcp_ping.start_target(
-                &self.store,
-                self.revision,
-                target,
-                self.tcp_ping_route(),
-            ),
-            profiles::PingType::HttpsGet => {
-                self.real_ping
-                    .start_target(&self.store, self.revision, target)
-            }
-        };
-        if started {
             self.single_ping = Some((target, ping_type));
         } else {
             self.send(Event::ServerPinged {
                 target,
                 latency: TcpLatency::Unmeasured,
             });
+        }
+    }
+
+    #[cfg(not(target_os = "android"))]
+    fn launch_ping(&mut self, kind: profiles::PingType, target: Option<ServerTarget>) -> bool {
+        match kind {
+            profiles::PingType::Tcp => {
+                self.tcp_ping
+                    .start(&self.store, self.revision, target, self.tcp_ping_route())
+            }
+            profiles::PingType::HttpsGet => {
+                self.real_ping.start(&self.store, self.revision, target)
+            }
         }
     }
 
@@ -1278,12 +1277,7 @@ impl<F: Fn(Event)> Worker<F> {
         else {
             return TcpLatency::Unmeasured;
         };
-        match ping_type {
-            profiles::PingType::Tcp => self.tcp_ping.latency(&profile.config),
-            profiles::PingType::HttpsGet => self
-                .real_ping
-                .latency(&self.store.profile_selection(target.subscription, profile)),
-        }
+        self.latency(target.subscription, profile, ping_type)
     }
 
     #[cfg(not(target_os = "android"))]
@@ -1303,8 +1297,13 @@ impl<F: Fn(Event)> Worker<F> {
     }
 
     #[cfg(not(target_os = "android"))]
-    fn latency(&self, subscription: usize, profile: &profiles::Profile) -> TcpLatency {
-        match self.ping_type {
+    fn latency(
+        &self,
+        subscription: usize,
+        profile: &profiles::Profile,
+        ping_type: profiles::PingType,
+    ) -> TcpLatency {
+        match ping_type {
             profiles::PingType::Tcp => self.tcp_ping.latency(&profile.config),
             profiles::PingType::HttpsGet => self
                 .real_ping
@@ -1319,7 +1318,7 @@ impl<F: Fn(Event)> Worker<F> {
             latencies: self
                 .store
                 .profiles()
-                .map(|(subscription, profile)| self.latency(subscription, profile))
+                .map(|(subscription, profile)| self.latency(subscription, profile, self.ping_type))
                 .collect(),
         });
     }
@@ -1403,6 +1402,104 @@ impl<F: Fn(Event)> Worker<F> {
 struct PingTarget {
     profile: serde_json::Value,
     assets: Result<Option<PathBuf>, ()>,
+}
+
+#[cfg(not(target_os = "android"))]
+fn ping_rows<T>(
+    store: &Store,
+    target: Option<ServerTarget>,
+    mut prepare: impl FnMut(usize, &profiles::Profile) -> T,
+) -> Vec<(usize, usize, T)> {
+    let subscriptions = store.subscriptions();
+    if let Some(ServerTarget {
+        subscription, row, ..
+    }) = target
+    {
+        return subscriptions
+            .get(subscription)
+            .and_then(|sub| sub.profiles.get(row))
+            .map(|profile| vec![(subscription, row, prepare(subscription, profile))])
+            .unwrap_or_default();
+    }
+    let selected = store.selected_position().map(|(index, _)| index);
+    let mut rows = Vec::new();
+    for index in selected
+        .into_iter()
+        .chain((0..subscriptions.len()).filter(|i| Some(*i) != selected))
+    {
+        for (row, profile) in subscriptions[index].profiles.iter().enumerate() {
+            rows.push((index, row, prepare(index, profile)));
+        }
+    }
+    rows
+}
+
+#[cfg(not(target_os = "android"))]
+struct ActivePing<K, R> {
+    revision: u64,
+    keys: Vec<K>,
+    rows: VecDeque<(usize, usize, R)>,
+    job: PingJob,
+    measured: HashMap<K, Option<u64>>,
+    reveal_at: Instant,
+    partial: bool,
+}
+
+#[cfg(not(target_os = "android"))]
+impl<K: Clone + Eq + std::hash::Hash, R> ActivePing<K, R> {
+    fn drain(&mut self) {
+        for (index, latency) in self.job.results.try_iter() {
+            if let Some(key) = self.keys.get(index) {
+                self.measured.insert(key.clone(), latency);
+            }
+        }
+    }
+
+    fn finish(mut self, results: &mut HashMap<K, Option<u64>>) {
+        self.drain();
+        if self.partial {
+            results.extend(self.measured);
+        } else {
+            *results = self.measured;
+        }
+    }
+
+    fn advance(
+        current: &mut Option<Self>,
+        results: &mut HashMap<K, Option<u64>>,
+        revision: u64,
+        ready: impl FnOnce(&R, &HashMap<K, Option<u64>>) -> Option<TcpLatency>,
+    ) -> Option<PingProgress> {
+        let active = current.as_mut()?;
+        let finished = active.job.take_result().is_some();
+        active.drain();
+        if finished {
+            for key in &active.keys {
+                active.measured.entry(key.clone()).or_insert(None);
+            }
+        }
+        if revision != active.revision {
+            active.rows.clear();
+        }
+        let now = Instant::now();
+        if now >= active.reveal_at
+            && let Some((_, _, target)) = active.rows.front()
+            && let Some(latency) = ready(target, &active.measured)
+            && let Some((subscription, row, _)) = active.rows.pop_front()
+        {
+            active.reveal_at = now + Duration::from_millis(20);
+            return Some(PingProgress::Row {
+                subscription,
+                row,
+                latency,
+            });
+        }
+        if active.rows.is_empty() && active.job.thread.is_none() {
+            current.take()?.finish(results);
+            return Some(PingProgress::Finished);
+        }
+        None
+    }
 }
 
 struct PingJob {

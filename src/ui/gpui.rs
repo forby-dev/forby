@@ -109,11 +109,11 @@ pub(super) fn run(login: bool, autostart: anyhow::Result<bool>) {
             events: events.clone(),
             connected_since: None,
             ticker: None,
+            expiry: None,
             activity: Default::default(),
             meter: None,
         });
         let bounds = layout::Preferences::bounds(prefs.as_ref(), login, cx);
-        watch_measurements(&view, cx);
         let opening = open_window(view.clone(), bounds, cx);
         cx.spawn(async move |cx| {
             let window = match opening.await {
@@ -170,36 +170,6 @@ pub(super) fn run(login: bool, autostart: anyhow::Result<bool>) {
         })
         .detach();
     });
-}
-
-// Only repaint at a freshness transition, including when the window was idle.
-fn watch_measurements(view: &Entity<Forby>, cx: &mut App) {
-    let view = view.downgrade();
-    cx.spawn(async move |cx| {
-        let mut last = Instant::now();
-        loop {
-            cx.background_executor()
-                .timer(Duration::from_secs(30))
-                .await;
-            let now = Instant::now();
-            if view
-                .update(cx, |view, cx| {
-                    let expired = |at: &Instant| {
-                        last.saturating_duration_since(*at) < super::MEASUREMENT_AGE
-                            && now.saturating_duration_since(*at) >= super::MEASUREMENT_AGE
-                    };
-                    if view.state.measured_at.values().any(expired) {
-                        cx.notify();
-                    }
-                })
-                .is_err()
-            {
-                break;
-            }
-            last = now;
-        }
-    })
-    .detach();
 }
 
 fn open_window(
@@ -402,6 +372,7 @@ struct Forby {
     events: Sender<Action>,
     connected_since: Option<Instant>,
     ticker: Option<Task<()>>,
+    expiry: Option<Task<()>>,
     activity: activity::Activity,
     meter: Option<crate::connection::Meter>,
     session: Entity<connection::Session>,
@@ -409,7 +380,30 @@ struct Forby {
 }
 
 impl Forby {
+    fn schedule_expiry(&mut self, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        let Some(delay) = self.state.next_expiry(now) else {
+            return;
+        };
+        // Coalesce rows measured in the same second.
+        self.expiry = Some(cx.spawn(async move |view, cx| {
+            cx.background_executor()
+                .timer(delay.max(Duration::from_secs(1)))
+                .await;
+            let _ = view.update(cx, |this, cx| {
+                this.expiry = None;
+                this.schedule_expiry(cx);
+                cx.notify();
+            });
+        }));
+    }
+
     fn sync_timer(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if !visible || self.state.measured_at.is_empty() {
+            self.expiry = None;
+        } else if self.expiry.is_none() {
+            self.schedule_expiry(cx);
+        }
         let meter = match &self.state.network {
             worker::Network::Online { meter, .. } => meter.clone(),
             _ => None,
@@ -543,35 +537,33 @@ fn latency_label(
     target: ServerTarget,
     latency: TcpLatency,
     selected: bool,
-) -> (String, u32) {
+) -> (gpui_kit::SharedString, u32) {
+    let p = palette::current();
     if state.stale(state.measured_at.get(&target).copied()) {
         match latency {
             TcpLatency::Measured(ms) => {
-                return (format!("{ms} мс*"), palette::current().muted_text);
+                return (format!("{ms} мс*").into(), p.muted_text);
             }
             TcpLatency::Unreachable => {
-                return ("Нет ответа*".into(), palette::current().muted_text);
+                return ("Нет ответа*".into(), p.muted_text);
             }
             _ => {}
         }
     }
     match latency {
-        TcpLatency::Unmeasured if state.checking(target) => {
-            ("Проверка…".into(), palette::current().pending)
-        }
-        TcpLatency::Unmeasured => ("—".into(), palette::current().disabled_text),
+        TcpLatency::Unmeasured if state.checking(target) => ("Проверка…".into(), p.pending),
         TcpLatency::Unsupported if state.ping_type == profiles::PingType::Tcp => {
-            ("Нет TCP".into(), palette::current().muted_text)
+            ("Нет TCP".into(), p.muted_text)
         }
-        TcpLatency::Unsupported => ("—".into(), palette::current().disabled_text),
-        TcpLatency::Unreachable => ("Нет ответа".into(), palette::current().error),
+        TcpLatency::Unmeasured | TcpLatency::Unsupported => ("—".into(), p.disabled_text),
+        TcpLatency::Unreachable => ("Нет ответа".into(), p.error),
         TcpLatency::Measured(ms) => (
-            format!("{ms} мс"),
+            format!("{ms} мс").into(),
             match ms {
-                0..=100 => palette::current().online,
-                101..=250 if selected => palette::current().text,
-                101..=250 => palette::current().muted_text,
-                _ => palette::current().pending,
+                0..=100 => p.online,
+                101..=250 if selected => p.text,
+                101..=250 => p.muted_text,
+                _ => p.pending,
             },
         ),
     }

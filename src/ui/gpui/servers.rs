@@ -62,19 +62,28 @@ fn search_field(search: &Entity<InputState>, window: &Window, cx: &App) -> Div {
 }
 
 // Keep the original row numbers for selection and revision-checked worker commands.
-fn matches_query(servers: &[worker::ServerRow], query: &str) -> Option<Vec<usize>> {
+fn matches_query(
+    index: &mut Vec<(String, String)>,
+    servers: &[worker::ServerRow],
+    query: &str,
+) -> Option<Vec<usize>> {
     let query = query.trim().to_lowercase();
     if query.is_empty() {
         return None;
     }
+    if index.is_empty() {
+        index.extend(
+            servers
+                .iter()
+                .map(|server| (server.name.to_lowercase(), server.outbound.to_lowercase())),
+        );
+    }
     Some(
-        servers
+        index
             .iter()
             .enumerate()
-            .filter_map(|(i, server)| {
-                (server.name.to_lowercase().contains(&query)
-                    || server.outbound.to_lowercase().contains(&query))
-                .then_some(i)
+            .filter_map(|(i, (name, protocol))| {
+                (name.contains(&query) || protocol.contains(&query)).then_some(i)
             })
             .collect(),
     )
@@ -84,6 +93,7 @@ fn matches_query(servers: &[worker::ServerRow], query: &str) -> Option<Vec<usize
 pub(super) struct TableState {
     revision: u64,
     query: String,
+    search_index: Vec<(String, String)>,
     matches: Option<Rc<[usize]>>,
     scroll: UniformListScrollHandle,
     menu: Option<(ServerTarget, Point<Pixels>)>,
@@ -123,11 +133,14 @@ impl TableState {
         if self.revision == revision && self.query == query {
             return;
         }
-        self.revision = revision;
+        if self.revision != revision {
+            self.search_index.clear();
+            self.revision = revision;
+        }
         self.menu = None;
         self.cursor = 0;
         query.clone_into(&mut self.query);
-        self.matches = matches_query(servers, query).map(Rc::from);
+        self.matches = matches_query(&mut self.search_index, servers, query).map(Rc::from);
         if let Some(row) = selected.filter(|_| self.matches.is_none()) {
             self.cursor = row;
             self.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
@@ -801,11 +814,16 @@ mod tests {
             server("🇫🇮 Хельсинки", "vless ws tls"),
             server("🇩🇪 Берлин", "trojan tcp tls"),
         ];
-        assert_eq!(matches_query(&servers, "   "), None);
-        assert_eq!(matches_query(&servers, "  хЕЛЬС  "), Some(vec![1]));
-        assert_eq!(matches_query(&servers, "TLS"), Some(vec![1, 2]));
-        assert_eq!(matches_query(&servers, "🇩🇪"), Some(vec![2]));
-        assert_eq!(matches_query(&servers, "unknown"), Some(vec![]));
+        let mut index = Vec::new();
+        assert_eq!(matches_query(&mut index, &servers, "   "), None);
+        assert!(index.is_empty());
+        assert_eq!(
+            matches_query(&mut index, &servers, "  хЕЛЬС  "),
+            Some(vec![1])
+        );
+        assert_eq!(matches_query(&mut index, &servers, "TLS"), Some(vec![1, 2]));
+        assert_eq!(matches_query(&mut index, &servers, "🇩🇪"), Some(vec![2]));
+        assert_eq!(matches_query(&mut index, &servers, "unknown"), Some(vec![]));
     }
 
     #[test]

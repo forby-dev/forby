@@ -2,7 +2,7 @@ use std::{
     io,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket},
     num::NonZeroU32,
-    process::{Child, Command, Stdio},
+    process::{Command, Stdio},
     ptr,
 };
 
@@ -114,16 +114,3 @@ pub fn prepare_helper() -> Result<()> {
 }
 
 pub fn configure_command(_: &mut Command, _: Option<Mode>) {}
-
-pub fn graceful_stop(child: &Child, _: Mode) -> bool {
-    // The PID belongs to the running child we own and have not yet reaped.
-    unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) == 0 }
-}
-
-pub struct ChildGuard;
-
-impl ChildGuard {
-    pub fn new(_: &Child) -> Result<Self> {
-        Ok(Self)
-    }
-}

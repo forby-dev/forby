@@ -1,4 +1,4 @@
-use std::{borrow::Cow, ops::Range};
+use std::{borrow::Cow, collections::HashMap, ops::Range, sync::LazyLock};
 
 use anyhow::Result;
 use gpui_kit::{AssetSource, Div, SharedString, div, img, prelude::*};
@@ -38,6 +38,9 @@ pub(super) fn prominent_label(text: &str) -> Div {
 }
 
 fn sized_label(text: &str, size: gpui_kit::Pixels) -> Div {
+    if text.is_ascii() {
+        return text_label(text);
+    }
     let mut flags = flag_assets(text).peekable();
     if flags.peek().is_none() {
         return text_label(text);
@@ -102,26 +105,28 @@ fn text_label(text: &str) -> Div {
         .child(text.to_owned())
 }
 
-fn flag_assets(text: &str) -> impl Iterator<Item = (Range<usize>, String)> + '_ {
+fn flag_assets(text: &str) -> impl Iterator<Item = (Range<usize>, SharedString)> + '_ {
+    static FLAGS: LazyLock<HashMap<String, SharedString>> = LazyLock::new(|| {
+        Flags::iter()
+            .filter_map(|path| {
+                let emoji = path
+                    .strip_suffix(".png")?
+                    .split('-')
+                    .map(|code| char::from_u32(u32::from_str_radix(code, 16).ok()?))
+                    .collect::<Option<String>>()?;
+                Some((emoji, path.into_owned().into()))
+            })
+            .collect()
+    });
     text.grapheme_indices(true).filter_map(|(start, grapheme)| {
-        let mut chars = grapheme.chars();
-        let is_flag = match chars.next()? {
-            '\u{1f1e6}'..='\u{1f1ff}' => matches!(chars.next(), Some('\u{1f1e6}'..='\u{1f1ff}')),
-            '\u{1f3f4}' => chars.next().is_some(),
-            _ => false,
-        };
-        if !is_flag {
+        if !matches!(
+            grapheme.chars().next()?,
+            '\u{1f1e6}'..='\u{1f1ff}' | '\u{1f3f4}'
+        ) {
             return None;
         }
-
-        let code = grapheme
-            .chars()
-            .map(|ch| format!("{:x}", u32::from(ch)))
-            .collect::<Vec<_>>()
-            .join("-");
-        let path = format!("{code}.png");
-        Flags::get(&path)?;
-        Some((start..start + grapheme.len(), path))
+        let path = FLAGS.get(grapheme)?;
+        Some((start..start + grapheme.len(), path.clone()))
     })
 }
 

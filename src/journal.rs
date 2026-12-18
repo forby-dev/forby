@@ -33,9 +33,7 @@ impl Journal {
         {
             return Err(error).context("Не удалось удалить архив журнала");
         }
-        OpenOptions::new()
-            .write(true)
-            .create(true)
+        Self::options()
             .truncate(true)
             .open(&self.0)
             .context("Не удалось очистить журнал")?;
@@ -46,16 +44,20 @@ impl Journal {
         if fs::metadata(&self.0).is_ok_and(|file| file.len() >= MAX_BYTES) {
             fs::rename(&self.0, self.0.with_extension("log.1"))?;
         }
+        let mut file = Self::options().append(true).open(&self.0)?;
+        let line = message.replace(['\n', '\r'], " ");
+        writeln!(file, "{} {level} {line}", profiles::now())
+    }
+
+    fn options() -> OpenOptions {
         let mut options = OpenOptions::new();
-        options.create(true).append(true);
+        options.create(true).write(true);
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
-        let mut file = options.open(&self.0)?;
-        let line = message.replace(['\n', '\r'], " ");
-        writeln!(file, "{} {level} {line}", profiles::now())
+        options
     }
 }
 
