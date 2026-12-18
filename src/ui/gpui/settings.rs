@@ -52,42 +52,46 @@ impl Forby {
         );
         use profiles::Appearance;
         let themes = div()
+            .w_full()
             .flex()
+            .flex_wrap()
             .gap(space::SM)
             .p(space::SM)
             .rounded(radius::GROUP)
             .bg(rgb(p.canvas))
-            .children(
-                [
-                    (Appearance::System, "Системная"),
-                    (Appearance::Light, "Светлая"),
-                    (Appearance::Dark, "Тёмная"),
-                ]
-                .into_iter()
-                .map(|(theme, name)| {
-                    let active = state.appearance == theme;
-                    control(name, editable, Kind::Row(active), |b| {
-                        b.aria_toggled(active.into())
-                            .accessibility_label(format!("Тема · {name}"))
-                            .selected(active)
-                            .h(px(32.))
-                            .w(px(104.))
-                            .child(name)
-                            .when(active, |b| {
-                                b.child(
-                                    icon(CHECK_ICON)
-                                        .size(dimensions::MENU_ICON)
-                                        .text_color(rgb(p.primary)),
-                                )
-                            })
-                            .on_click(cx.listener(move |this, _, _, _| {
-                                if !active {
-                                    let _ = this.events.try_send(Action::SetAppearance(theme));
-                                }
-                            }))
-                    })
-                }),
-            );
+            .children(palette::THEMES.iter().map(|&(theme, name, sample)| {
+                let active = state.appearance == theme;
+                control(name, editable, Kind::Row(active), |b| {
+                    b.aria_toggled(active.into())
+                        .accessibility_label(format!("Тема · {name}"))
+                        .selected(active)
+                        .h(dimensions::BUTTON_HEIGHT)
+                        .w(dimensions::THEME_WIDTH)
+                        .when(theme != Appearance::System, |b| {
+                            b.child(div().flex().gap(space::XS).children(
+                                [sample.panel, sample.primary, sample.disconnect].map(|color| {
+                                    div()
+                                        .size(dimensions::STATUS_DOT)
+                                        .rounded_full()
+                                        .bg(rgb(color))
+                                }),
+                            ))
+                        })
+                        .child(name)
+                        .when(active, |b| {
+                            b.child(
+                                icon(CHECK_ICON)
+                                    .size(dimensions::MENU_ICON)
+                                    .text_color(rgb(p.focus)),
+                            )
+                        })
+                        .on_click(cx.listener(move |this, _, _, _| {
+                            if !active {
+                                let _ = this.events.try_send(Action::SetAppearance(theme));
+                            }
+                        }))
+                })
+            }));
         let ping_type = div()
             .flex()
             .gap(space::SM)
@@ -134,8 +138,8 @@ impl Forby {
                 .flex()
                 .items_center()
                 .gap(space::MD)
-                .when(compact && matches!(index, 0 | 3 | 4), |r| {
-                    r.flex_col().items_start()
+                .when(index == 0 || (compact && matches!(index, 3 | 4)), |r| {
+                    r.flex_col().items_start().flex_shrink_0()
                 })
                 .py(space::XL)
                 .border_t_1()
@@ -144,7 +148,7 @@ impl Forby {
                     div()
                         .flex()
                         .flex_col()
-                        .flex_1()
+                        .when(index != 0, |label| label.flex_1())
                         .min_w_0()
                         .gap(space::XS)
                         .child(

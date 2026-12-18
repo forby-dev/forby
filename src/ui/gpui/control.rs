@@ -1,4 +1,5 @@
 use super::*;
+use gpui_kit::IntoElement;
 use gpui_kit::base::Easing;
 use theme::motion;
 

@@ -40,6 +40,7 @@ pub mod dimensions {
     pub const SERVER_TOOLBAR: Pixels = px(60.);
     pub const NOTICE: Pixels = px(44.);
     pub const BUTTON_HEIGHT: Pixels = px(36.);
+    pub const THEME_WIDTH: Pixels = px(148.);
     pub const SWITCH_WIDTH: Pixels = px(38.);
     pub const SWITCH_HEIGHT: Pixels = px(22.);
     pub const SWITCH_KNOB: Pixels = px(16.);

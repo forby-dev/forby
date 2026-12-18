@@ -215,6 +215,15 @@ pub(crate) enum Appearance {
     Light,
     #[default]
     Dark,
+    Ember,
+    Lagoon,
+    Forest,
+    Clay,
+    Iris,
+    Mint,
+    Cherry,
+    Honey,
+    Rose,
 }
 
 // TCP opens a socket to the server, HTTPS GET measures a real request through it.

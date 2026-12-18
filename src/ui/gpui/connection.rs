@@ -28,7 +28,7 @@ impl ConnectionStatus {
             }
             (Self::Online, _) => Colors::new(
                 palette::current().disconnect,
-                palette::current().primary_text,
+                palette::current().disconnect_text,
             ),
             (Self::Pending(_), _) => {
                 Colors::new(palette::current().pending_panel, palette::current().pending)

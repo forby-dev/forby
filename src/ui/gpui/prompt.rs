@@ -87,7 +87,7 @@ impl Render for Dialog {
                     let kind = if self.warning && !answer.is_cancel() {
                         Kind::Primary(control::Colors::new(
                             palette::current().error,
-                            palette::current().primary_text,
+                            palette::current().error_text,
                         ))
                     } else {
                         Kind::Quiet
